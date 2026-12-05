@@ -17,4 +17,4 @@ check_manifest_ignores = """
     "requirements-mxdev.txt",
 """
 codespell_ignores = "ordner"
-dependencies_ignores = "['zope.dublincore']"
+dependencies_ignores = "['zope.dublincore', 'plone.app.layout']"
