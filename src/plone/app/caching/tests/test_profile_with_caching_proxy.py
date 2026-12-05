@@ -397,6 +397,23 @@ class TestProfileWithCaching(unittest.TestCase):
         # Authenticated should NOT be RAM cached
         self.assertIsNone(browser.headers.get("X-RAMCache"))
 
+    def test_sitemap(self):
+        registry = getUtility(IRegistry)
+        registry["plone.enable_sitemap"] = True
+        transaction.commit()
+
+        browser = Browser(self.app)
+        browser.open(self.portal.absolute_url() + "/sitemap.xml.gz")
+        self.assertEqual("plone.content.feed", browser.headers["X-Cache-Rule"])
+        self.assertEqual(
+            "plone.app.caching.moderateCaching", browser.headers["X-Cache-Operation"]
+        )
+        # This should use cacheInProxy
+        self.assertEqual(
+            "max-age=0, s-maxage=86400, must-revalidate",
+            browser.headers["Cache-Control"],
+        )
+
     def test_content_files(self):
         # Add folder content
         setRoles(self.portal, TEST_USER_ID, ("Manager",))
