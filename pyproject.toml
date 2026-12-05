@@ -44,6 +44,7 @@ dependencies = [
     "Products.statusmessages",
     "Zope",
     "python-dateutil",
+    "plone.app.layout",
     "plone.app.registry",
     "plone.base",
     "plone.caching",
