@@ -26,9 +26,12 @@ class TestFullUninstall(unittest.TestCase):
 
         for key in keys:
             if "plone.app.caching" in key:
-                print(f"first run: {key}")
                 keys_to_handle.append(key)
 
+        # registry keys exists
+        self.assertTrue(len(keys_to_handle) > 0)
+
+        # remove all registry entries via post setuphandler in uninstall profile
         applyProfile(self.portal, "plone.app.caching:uninstall")
 
         self.registry = getUtility(IRegistry)
@@ -38,5 +41,7 @@ class TestFullUninstall(unittest.TestCase):
 
         for key in keys:
             if "plone.app.caching" in key:
-                print(f"second run: {key}")
                 keys_to_handle.append(key)
+
+        # registry keys doesn't exits
+        self.assertTrue(len(keys_to_handle) == 0)
