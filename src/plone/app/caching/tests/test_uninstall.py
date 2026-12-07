@@ -40,5 +40,3 @@ class TestFullUninstall(unittest.TestCase):
             if "plone.app.caching" in key:
                 print(f"second run: {key}")
                 keys_to_handle.append(key)
-
-        breakpoint()
