@@ -68,6 +68,9 @@ def post_uninstall_handler(context):
         del registry._records._fields[key]
         del registry._records._values[key]
         registry._records._invalidate_cache()
+
+        # borrow from: https://github.com/plone/plone.registry/blob/28ee4f258e138897d39530ac67e2affc302458ea/src/plone/registry/registry.py#L254
+        # not sure is this really needed
         if record:
             notify(RecordRemovedEvent(record))
 
