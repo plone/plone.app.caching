@@ -23,6 +23,7 @@
       title="Uninstall HTTP caching support"
       provides="Products.GenericSetup.interfaces.EXTENSION"
       directory="profiles/uninstall"
+      post_handler=".setuphandlers.post_uninstall_handler"
       />
 
   <genericsetup:registerProfile

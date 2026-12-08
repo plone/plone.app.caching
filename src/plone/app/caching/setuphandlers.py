@@ -1,6 +1,12 @@
 from plone.base.interfaces import INonInstallable
+from plone.registry.events import RecordRemovedEvent
+from plone.registry.interfaces import IRegistry
 from Products.CMFCore.utils import getToolByName
+from zope.component import getUtility
+from zope.event import notify
 from zope.interface import implementer
+
+import transaction
 
 
 @implementer(INonInstallable)
@@ -42,3 +48,31 @@ def post_handler(context):
             properties.get("copy_to_zlog", True),
             ignored,
         )
+
+
+def post_uninstall_handler(context):
+    registry = getUtility(IRegistry)
+    keys = registry.records
+    keys_to_handle = []
+
+    for key in keys:
+        if "plone.app.caching" in key:
+            keys_to_handle.append(key)
+
+    for key in keys_to_handle:
+        try:
+            record = registry.records[key]
+        except KeyError:
+            record = None
+
+        del registry._records._fields[key]
+        del registry._records._values[key]
+
+        # borrow from: https://github.com/plone/plone.registry/blob/28ee4f258e138897d39530ac67e2affc302458ea/src/plone/registry/registry.py#L254
+        # not sure is this really needed
+        if record:
+            notify(RecordRemovedEvent(record))
+
+    registry._records._invalidate_cache()
+
+    transaction.commit()
