@@ -71,4 +71,5 @@ Sources are at the [Plone code repository hosted at Github ](https://github.com/
 
 ## License
 
+
 The project is licensed under GPLv2.
