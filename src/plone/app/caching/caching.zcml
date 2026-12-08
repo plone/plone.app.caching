@@ -124,6 +124,13 @@
       ruleset="plone.content.file"
       />
 
+  <!-- The sitemap of a navigation root: an XML listing of content, like a feed -->
+  <cache:ruleset
+      for="plone.app.layout.sitemap.sitemap.SiteMapView"
+      ruleset="plone.content.feed"
+      zcml:condition="installed plone.app.layout"
+      />
+
   <!-- Paths to purge -->
 
   <!-- Standard CMF content -->
