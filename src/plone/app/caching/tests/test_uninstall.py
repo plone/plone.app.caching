@@ -44,4 +44,4 @@ class TestFullUninstall(unittest.TestCase):
                 keys_to_handle.append(key)
 
         # registry keys doesn't exits
-        self.assertTrue(len(keys_to_handle) == 0)
+        self.assertEqual(keys_to_handle, [])
