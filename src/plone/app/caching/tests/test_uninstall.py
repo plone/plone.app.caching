@@ -43,5 +43,5 @@ class TestFullUninstall(unittest.TestCase):
             if "plone.app.caching" in key:
                 keys_to_handle.append(key)
 
-        # registry keys doesn't exits
+        # registry keys don't exist
         self.assertEqual(keys_to_handle, [])
