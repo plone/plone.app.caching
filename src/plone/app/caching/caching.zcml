@@ -19,6 +19,15 @@
       />
 
   <genericsetup:registerProfile
+      name="with-cache-labels"
+      title="With caching proxy and cache labels (experimental)"
+      description="Settings for a caching proxy that supports HTTP Cache Groups (RFC 9875), such as plone-varnish with cache-groups.vcl. The proxy also keeps pages, and expires only the pages that show what changed. Enable purging too."
+      provides="Products.GenericSetup.interfaces.EXTENSION"
+      for="plone.app.caching.interfaces.ICacheProfiles"
+      directory="profiles/with-cache-labels"
+      />
+
+  <genericsetup:registerProfile
       name="without-caching-proxy"
       title="Without caching proxy"
       description="Settings useful for setups without a caching proxy such as Varnish or a CDN"

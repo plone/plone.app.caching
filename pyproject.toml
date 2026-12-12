@@ -71,6 +71,7 @@ target = "plone"
 test = [
     "persistent",
     "plone.app.contenttypes[test]",
+    "plone.app.discussion",
     "plone.app.testing",
     "plone.app.textfield",
     "plone.behavior",

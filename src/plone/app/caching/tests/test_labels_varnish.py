@@ -218,11 +218,9 @@ class TestLabelsVarnish(ThroughVarnish, test_labels.TestLabels):
     def test_expired_page_is_rendered_again(self):
         """Not a 304 because of an ETag that does not know what changed."""
         registry = getUtility(IRegistry)
-        registry["plone.app.caching.moderateCaching.etags"] = (
-            "userid",
-            "catalogCounter",
-        )
-        registry["plone.app.caching.moderateCaching.ramCache"] = True
+        registry[
+            "plone.app.caching.moderateCaching.plone.content.folderView.ramCache"
+        ] = True
         transaction.commit()
         self.wait()
         self.assertNotIn("Other title", self.html("/news"))

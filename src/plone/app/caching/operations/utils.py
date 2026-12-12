@@ -341,7 +341,7 @@ def cacheStop(request, rulename):
     if registry is None:
         return False
 
-    ploneSettings = registry.forInterface(IPloneCacheSettings)
+    ploneSettings = registry.forInterface(IPloneCacheSettings, check=False)
     variables = ploneSettings.cacheStopRequestVariables
     return set(variables) & set(request.keys())
 

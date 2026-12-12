@@ -3,6 +3,8 @@ from plone.app.caching import dependencies
 from plone.app.caching.interfaces import IPloneCacheSettings
 from plone.app.caching.testing import PLONE_APP_CACHING_FUNCTIONAL_TESTING
 from plone.app.caching.tests.test_utils import test_image
+from plone.app.discussion.interfaces import IConversation
+from plone.app.discussion.interfaces import IDiscussionSettings
 from plone.app.portlets.browser.editmanager import ManagePortletAssignments
 from plone.app.portlets.portlets import news
 from plone.app.portlets.utils import assignment_mapping_from_key
@@ -28,6 +30,7 @@ from unittest import mock
 from urllib.error import HTTPError
 from z3c.caching.registry import register as register_ruleset
 from z3c.caching.registry import unregister as unregister_ruleset
+from zope.component import createObject
 from zope.component import getGlobalSiteManager
 from zope.component import getMultiAdapter
 from zope.component import getUtility
@@ -73,20 +76,14 @@ class LabelsTestCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.app = self.layer["app"]
         self.portal = self.layer["portal"]
-        applyProfile(self.portal, "plone.app.caching:with-caching-proxy")
+        applyProfile(self.portal, "plone.app.caching:with-cache-labels")
         self.registry = getUtility(IRegistry)
         settings = self.registry.forInterface(ICacheSettings)
         settings.enabled = True
-        settings.operationMapping = {
-            **settings.operationMapping,
-            "plone.content.itemView": "plone.app.caching.moderateCaching",
-            "plone.content.folderView": "plone.app.caching.moderateCaching",
-        }
         purging = self.registry.forInterface(ICachePurgingSettings)
         purging.enabled = True
         purging.cachingProxies = ("http://varnish",)
         self.settings = self.registry.forInterface(IPloneCacheSettings, check=False)
-        self.settings.cacheLabels = True
 
         setRoles(self.portal, TEST_USER_ID, ("Manager",))
         self.news = self.add(self.portal, "Folder", "news", "News")
@@ -567,6 +564,42 @@ class TestLabels(LabelsTestCase):
         )
         browser.open(self.news.absolute_url())
         self.assertNotIn("Cache-Groups", browser.headers)
+        # No proxy may keep this page, also one that does not look at cookies.
+        self.assertIn("private", browser.headers["Cache-Control"])
+        self.assertNotIn("s-maxage", browser.headers["Cache-Control"])
+
+    def test_comment(self):
+        """Comments are below the page, in the catalog."""
+        applyProfile(self.portal, "plone.app.discussion:default")
+        registry = self.registry.forInterface(IDiscussionSettings, check=False)
+        registry.globally_enabled = True
+        self.page.allow_discussion = True
+        transaction.commit()
+
+        def add():
+            comment = createObject("plone.Comment")
+            comment.text = "First comment"
+            IConversation(self.page).addComment(comment)
+
+        def delete():
+            conversation = IConversation(self.page)
+            del conversation[next(iter(conversation.getComments())).comment_id]
+
+        self.assertExpires(add, expired=["/about/page"], kept=["/news/item"])
+        self.assertIn("First comment", self.html("/about/page"))
+        self.assertExpires(delete, expired=["/about/page"], kept=["/news/item"])
+
+    def test_site_before_the_upgrade(self):
+        """The package is new, but the upgrade step did not run yet."""
+        name = f"{IPloneCacheSettings.__identifier__}.cacheLabels"
+        del self.registry.records[name]
+        setup = self.portal.portal_setup
+        setup.setLastVersionForProfile("plone.app.caching:default", "3")
+        transaction.commit()
+        self.assertIn("A page", self.html("/about/page"))
+        self.assertNotIn("Cache-Groups", self.get("/about/page").headers)
+        setup.upgradeProfile("plone.app.caching:default")
+        self.assertIs(self.registry[name], False)
 
     def test_disabled(self):
         self.settings.cacheLabels = False
@@ -594,12 +627,13 @@ class TestLabels(LabelsTestCase):
 
     def test_publication_date(self):
         """The cached page expires when an item is published by its date."""
-        self.assertIn("s-maxage=86400", self.get("/news").headers["Cache-Control"])
-        self.item.effective_date = DateTime() + 1 / 24
+        self.assertIn("s-maxage=600", self.get("/news").headers["Cache-Control"])
+        self.item.effective_date = DateTime() + 5 / 1440
         self.item.reindexObject()
         transaction.commit()
         match = re.search(r"s-maxage=(\d+)", self.get("/news").headers["Cache-Control"])
-        self.assertLessEqual(int(match.group(1)), 3600)
+        self.assertLessEqual(int(match.group(1)), 300)
+        self.assertGreater(int(match.group(1)), 200)
 
 
 def notify_container_modified(container):

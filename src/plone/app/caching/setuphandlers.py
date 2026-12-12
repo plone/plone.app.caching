@@ -16,6 +16,7 @@ class NonInstallable:
         return [
             "plone.app.caching:uninstall",
             "plone.app.caching:v2",
+            "plone.app.caching:v4",
         ]
 
 
