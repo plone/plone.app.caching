@@ -62,8 +62,9 @@ MAX_TYPES = 12
 # A page can be rendered with the old content while the change is committed, and
 # reach the proxy after the labels have expired.  With ZEO or RelStorage another
 # instance can have the old content for a moment too.  So the labels are sent
-# again after this many seconds; 0 for not.
-REPEAT_AFTER = 5
+# again after this many seconds; 0 for not.  Not 5: that is when Varnish closes
+# an idle connection, and a purge at that moment gets lost.
+REPEAT_AFTER = 7
 
 ANY = "*"
 

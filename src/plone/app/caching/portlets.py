@@ -2,6 +2,9 @@
 
 Portlets are not in the catalog.  Those of a folder are also on the pages below
 it, which all have the label for the title of that folder.
+
+Only used when plone.app.portlets is installed, see ``patches`` and
+``configure.zcml``.
 """
 
 from Acquisition import aq_inner

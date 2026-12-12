@@ -5,12 +5,17 @@ then the methods are wrapped here.
 """
 
 from plone.app.caching import dependencies
-from plone.app.caching import portlets
 from Products.CMFDynamicViewFTI.browserdefault import BrowserDefaultMixin
 from Products.CMFPlone.CatalogTool import CatalogTool
 from Products.ZCatalog.CatalogBrains import AbstractCatalogBrain
 
 import functools
+
+try:
+    from plone.app.caching import portlets
+except ImportError:
+    # A site without plone.app.portlets.
+    portlets = None
 
 
 def _merge(query, kw):
@@ -92,4 +97,5 @@ def apply():
     _patch(AbstractCatalogBrain, "_unrestrictedGetObject", _wrap_get_object)
     _patch(BrowserDefaultMixin, "setLayout", _wrap_display)
     _patch(BrowserDefaultMixin, "setDefaultPage", _wrap_display)
-    portlets.patch(_patch)
+    if portlets is not None:
+        portlets.patch(_patch)

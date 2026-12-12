@@ -16,6 +16,7 @@ from Products.CMFCore.interfaces import IFolderish
 from Products.ZCatalog.ZCatalog import ZCatalog
 from zope.component import adapter
 from zope.component import queryUtility
+from zope.component.hooks import getSite
 from zope.container.interfaces import IContainerModifiedEvent
 from zope.interface import implementer
 from zope.interface import Interface
@@ -93,6 +94,9 @@ class Labels:
         """Returns True for a page that a proxy stores with its labels."""
         response = self.request.response
         if self.request.get("REQUEST_METHOD") not in ("GET", "HEAD"):
+            return
+        if dependencies.recorder(self.request) is None or getSite() is None:
+            # Not enabled, or not a page of a site, such as a health check.
             return
         if response.getStatus() == 404:
             labels = dependencies.labels_of_missing_page(self.request)

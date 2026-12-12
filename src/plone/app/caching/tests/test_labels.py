@@ -36,6 +36,7 @@ from zope.component import createObject
 from zope.component import getGlobalSiteManager
 from zope.component import getMultiAdapter
 from zope.component import getUtility
+from zope.component.hooks import setSite
 from zope.event import notify
 from zope.interface import Interface
 from zope.lifecycleevent import ObjectModifiedEvent
@@ -665,6 +666,40 @@ pending = dependencies.Pending((sys.argv[1],))
 pending.labels.add("label")
 pending.send(True)
 """
+
+
+class TestOutsideASite(unittest.TestCase):
+    layer = PLONE_APP_CACHING_FUNCTIONAL_TESTING
+
+    def test_health_check(self):
+        setSite(None)
+        self.addCleanup(setSite, self.layer["portal"])
+        browser = Browser(self.layer["app"])
+        with self.assertNoLogs("plone.transformchain", "ERROR"):
+            browser.open("http://nohost/ok")
+        self.assertNotIn("Cache-Groups", browser.headers)
+
+
+WITHOUT_PORTLETS = """
+import sys
+
+# As if they are not installed.  Plone itself still needs them.
+import Products.CMFPlone.CatalogTool
+sys.modules["plone.app.portlets"] = sys.modules["plone.portlets"] = None
+for name in list(sys.modules):
+    if name.startswith(("plone.app.portlets.", "plone.portlets.")):
+        del sys.modules[name]
+
+from plone.app.caching import patches
+
+assert patches.portlets is None
+patches.apply()
+"""
+
+
+class TestWithoutPortlets(unittest.TestCase):
+    def test_patches(self):
+        subprocess.run([sys.executable, "-c", WITHOUT_PORTLETS], check=True)
 
 
 class TestScript(unittest.TestCase):

@@ -63,8 +63,10 @@
   <subscriber handler=".labels.setting_added" />
   <subscriber handler=".labels.setting_modified" />
   <subscriber handler=".labels.setting_removed" />
-  <subscriber handler=".portlets.assignments_changed" />
-  <subscriber handler=".portlets.assignment_modified" />
+  <configure zcml:condition="installed plone.app.portlets">
+    <subscriber handler=".portlets.assignments_changed" />
+    <subscriber handler=".portlets.assignment_modified" />
+  </configure>
 
   <!-- ILastModified adapters -->
   <adapter factory=".lastmodified.PageTemplateDelegateLastModified" />
