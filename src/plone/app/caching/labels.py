@@ -12,6 +12,7 @@ from plone.registry.interfaces import IRecordRemovedEvent
 from plone.transformchain.interfaces import ITransform
 from Products.CMFCore.indexing import processQueue
 from Products.CMFCore.interfaces import ICatalogTool
+from Products.CMFCore.interfaces import IFolderish
 from Products.ZCatalog.ZCatalog import ZCatalog
 from zope.component import adapter
 from zope.component import queryUtility
@@ -93,6 +94,13 @@ class Labels:
         response = self.request.response
         if self.request.get("REQUEST_METHOD") not in ("GET", "HEAD"):
             return
+        if response.getStatus() == 404:
+            labels = dependencies.labels_of_missing_page(self.request)
+            if labels:
+                response.setHeader(
+                    dependencies.HEADER, dependencies.format_groups(labels)
+                )
+            return
         if response.getStatus() != 200 or response.getHeader(dependencies.HEADER):
             # A 304 was not rendered: its labels are incomplete, and a proxy
             # would put them in place of the ones it has.  A page from the RAM
@@ -162,9 +170,9 @@ def set_invalidation_header(event):
 
 @adapter(IContainerModifiedEvent)
 def order_changed(event):
-    path = getattr(event.object, "getPhysicalPath", None)
-    if path is not None and dependencies.is_enabled():
-        dependencies.expire_order("/".join(path()))
+    # Not for other containers, such as those for portlets.
+    if IFolderish.providedBy(event.object) and dependencies.is_enabled():
+        dependencies.expire_order("/".join(event.object.getPhysicalPath()))
 
 
 def _setting_changed(event):

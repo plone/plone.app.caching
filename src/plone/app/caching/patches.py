@@ -5,6 +5,8 @@ then the methods are wrapped here.
 """
 
 from plone.app.caching import dependencies
+from plone.app.caching import portlets
+from Products.CMFDynamicViewFTI.browserdefault import BrowserDefaultMixin
 from Products.CMFPlone.CatalogTool import CatalogTool
 from Products.ZCatalog.CatalogBrains import AbstractCatalogBrain
 
@@ -59,6 +61,18 @@ def _wrap_get_object(original):
     return wrapper
 
 
+def _wrap_display(original):
+    """Another view or default page: not in the catalog."""
+
+    @functools.wraps(original)
+    def wrapper(self, *args, **kw):
+        result = original(self, *args, **kw)
+        dependencies.expire_object("/".join(self.getPhysicalPath()))
+        return result
+
+    return wrapper
+
+
 def _patch(class_, name, wrap, *args):
     original = getattr(class_, name)
     if getattr(original, "_plone_app_caching", False):
@@ -76,3 +90,6 @@ def apply():
     _patch(CatalogTool, "uncatalog_object", _wrap_change, _uncatalog_object_path)
     _patch(AbstractCatalogBrain, "getObject", _wrap_get_object)
     _patch(AbstractCatalogBrain, "_unrestrictedGetObject", _wrap_get_object)
+    _patch(BrowserDefaultMixin, "setLayout", _wrap_display)
+    _patch(BrowserDefaultMixin, "setDefaultPage", _wrap_display)
+    portlets.patch(_patch)

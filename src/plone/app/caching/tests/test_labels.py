@@ -3,7 +3,9 @@ from plone.app.caching import dependencies
 from plone.app.caching.interfaces import IPloneCacheSettings
 from plone.app.caching.testing import PLONE_APP_CACHING_FUNCTIONAL_TESTING
 from plone.app.caching.tests.test_utils import test_image
+from plone.app.portlets.browser.editmanager import ManagePortletAssignments
 from plone.app.portlets.portlets import news
+from plone.app.portlets.utils import assignment_mapping_from_key
 from plone.app.testing import applyProfile
 from plone.app.testing import setRoles
 from plone.app.testing import SITE_OWNER_NAME
@@ -13,15 +15,24 @@ from plone.app.textfield.value import RichTextValue
 from plone.cachepurging.interfaces import ICachePurgingSettings
 from plone.cachepurging.interfaces import IPurger
 from plone.caching.interfaces import ICacheSettings
+from plone.portlet.static import static
+from plone.portlets.constants import CONTENT_TYPE_CATEGORY
+from plone.portlets.constants import CONTEXT_CATEGORY
+from plone.portlets.interfaces import ILocalPortletAssignmentManager
 from plone.portlets.interfaces import IPortletAssignmentMapping
 from plone.portlets.interfaces import IPortletManager
 from plone.registry.interfaces import IRegistry
 from plone.testing.zope import Browser
+from Products.Five import BrowserView
 from unittest import mock
 from urllib.error import HTTPError
+from z3c.caching.registry import register as register_ruleset
+from z3c.caching.registry import unregister as unregister_ruleset
+from zope.component import getGlobalSiteManager
 from zope.component import getMultiAdapter
 from zope.component import getUtility
 from zope.event import notify
+from zope.interface import Interface
 from zope.lifecycleevent import ObjectModifiedEvent
 
 import re
@@ -49,6 +60,9 @@ class LabelsTestCase(unittest.TestCase):
         "/about/deep/leaf",
         "/sitemap",
     )
+
+    # The pages that do not exist, before the change.
+    missing = ()
 
     layer = PLONE_APP_CACHING_FUNCTIONAL_TESTING
 
@@ -109,6 +123,7 @@ class LabelsTestCase(unittest.TestCase):
 
     def get(self, path):
         browser = Browser(self.app)
+        browser.raiseHttpErrors = path not in self.missing
         browser.open(self.portal.absolute_url() + path)
         return browser
 
@@ -345,6 +360,154 @@ class TestLabels(LabelsTestCase):
         transaction.commit()
         self.assertIn("portletNews", self.html(""))
         self.check_latest_news()
+
+    def portlets(self, context, manager="plone.rightcolumn"):
+        """As the management page gets them."""
+        path = "/".join(context.getPhysicalPath())
+        return self.app.unrestrictedTraverse(f"{path}/++contextportlets++{manager}")
+
+    def test_portlet_in_folder(self):
+        """A portlet is also on everything below its folder."""
+        self.pages = ("", "/news", "/about", "/about/page", "/about/deep/leaf")
+        below = ["/about", "/about/page", "/about/deep/leaf"]
+        others = ["", "/news"]
+        first = static.Assignment(header="One", text="<p>Text one</p>")
+        second = static.Assignment(header="Two", text="<p>Text two</p>")
+        portlets = self.portlets(self.about)
+        request = self.layer["request"]
+
+        def view():
+            view = ManagePortletAssignments(self.portlets(self.about), request)
+            view.authorize = view.finish_portlet_change = lambda: None
+            return view
+
+        def edit():
+            assignment = self.portlets(self.about)["one"]
+            assignment.header = "Changed"
+            notify(ObjectModifiedEvent(assignment))
+
+        for name, change in (
+            ("add", lambda: portlets.__setitem__("one", first)),
+            ("add second", lambda: portlets.__setitem__("two", second)),
+            ("edit", edit),
+            ("move", lambda: view().move_portlet_down("one")),
+            ("hide", lambda: view().toggle_visibility("one")),
+            ("show", lambda: view().toggle_visibility("one")),
+            ("delete", lambda: view().delete_portlet("one")),
+        ):
+            with self.subTest(name):
+                self.assertExpires(change, expired=below, kept=others)
+        self.assertNotIn("Text one", self.html("/about/page"))
+        self.assertIn("Text two", self.html("/about/page"))
+
+    def test_portlet_and_default_page(self):
+        """The folder shows its default page, with the portlets of both."""
+        self.about.setDefaultPage("page")
+        transaction.commit()
+        self.pages = ("/about", "/about/page", "/about/deep/leaf", "/news")
+        self.assertIn("A page", self.main_html("/about"))
+        for context, name, expired, kept in (
+            (self.about, "Folder", self.pages[:3], ["/news"]),
+            (self.page, "Page", self.pages[:2], ["/about/deep/leaf", "/news"]),
+        ):
+            portlets = self.portlets(context)
+            portlet = static.Assignment(header=name, text=f"<p>On {name}</p>")
+            with self.subTest(f"add to {name}"):
+                self.assertExpires(
+                    lambda: portlets.__setitem__("one", portlet), expired, kept
+                )
+                self.assertIn(f"On {name}", self.html("/about"))
+            with self.subTest(f"delete from {name}"):
+                self.assertExpires(
+                    lambda: self.portlets(context).__delitem__("one"), expired, kept
+                )
+                self.assertNotIn(f"On {name}", self.html("/about"))
+
+    def test_view_and_default_page(self):
+        """What the folder shows at its own address."""
+        self.add(self.about, "Document", "second", "Second page")
+
+        # Not a listing: it does not depend on what is in the folder.
+        class Plain(BrowserView):
+            def __call__(self):
+                return "<html><body>Plain</body></html>"
+
+        view = (Plain, (Interface, Interface), Interface, "plain")
+        getGlobalSiteManager().registerAdapter(*view)
+        self.addCleanup(getGlobalSiteManager().unregisterAdapter, *view)
+        # A view without a rule is not cached at all.
+        register_ruleset(Plain, "plone.content.folderView")
+        self.addCleanup(unregister_ruleset, Plain)
+        self.about.setLayout("plain")
+        transaction.commit()
+        self.pages = ("/about", "/news/item", "/about/deep")
+        kept = ["/news/item", "/about/deep"]
+        other_text = RichTextValue("<p>Other</p>", "text/html", "text/html")
+        for name, change in (
+            ("default page", lambda: self.about.setDefaultPage("page")),
+            ("other page", lambda: self.about.setDefaultPage("second")),
+            ("text", lambda: self.edit(self.about["second"], text=other_text)),
+            ("no page", lambda: self.about.setDefaultPage(None)),
+            ("view", lambda: self.about.setLayout("summary_view")),
+            ("other view", lambda: self.about.setLayout("tabular_view")),
+            ("page again", lambda: self.about.setDefaultPage("page")),
+            ("view instead of page", lambda: self.about.setLayout("listing_view")),
+        ):
+            with self.subTest(name):
+                self.assertExpires(change, expired=["/about"], kept=kept)
+
+    def test_block_portlets(self):
+        """A folder that does not show the portlets of the folders above it."""
+        self.portlets(self.portal)["one"] = static.Assignment(
+            header="One", text="<p>Text one</p>"
+        )
+        transaction.commit()
+        self.assertIn("Text one", self.html("/about/page"))
+        manager = getUtility(IPortletManager, name="plone.rightcolumn")
+        assignable = getMultiAdapter(
+            (self.about, manager), ILocalPortletAssignmentManager
+        )
+        self.assertExpires(
+            lambda: assignable.setBlacklistStatus(CONTEXT_CATEGORY, True),
+            expired=["/about", "/about/page"],
+            kept=["", "/news", "/news/item"],
+        )
+        self.assertNotIn("Text one", self.html("/about/page"))
+
+    def test_portlet_for_a_content_type(self):
+        mapping = assignment_mapping_from_key(
+            self.portal, "plone.rightcolumn", CONTENT_TYPE_CATEGORY, "News Item", True
+        )
+        transaction.commit()
+        self.assertExpires(
+            lambda: mapping.__setitem__(
+                "one", static.Assignment(header="One", text="<p>Text one</p>")
+            ),
+            expired=["/news/item"],
+        )
+        self.assertIn("Text one", self.html("/news/item"))
+
+    def test_missing_page(self):
+        """Somebody tries an address before there is a page."""
+        self.missing = ("/about/new", "/about/new/below", "/about/other")
+        self.pages = ("/about/page", *self.missing)
+        self.assertExpires(
+            lambda: self.add(self.about, "Folder", "new", "New"),
+            expired=["/about/new"],
+            kept=["/about/other"],
+        )
+        self.missing = ("/about/new/below", "/about/other")
+        self.assertIn("New", self.main_html("/about/new"))
+        self.assertExpires(
+            lambda: self.add(self.about["new"], "Document", "below", "Below"),
+            expired=["/about/new/below"],
+            kept=["/about/other"],
+        )
+        self.missing = ("/about/other",)
+        self.assertExpires(
+            lambda: self.about.manage_renameObject("new", "other"),
+            expired=["/about/other"],
+        )
 
     def test_menu(self):
         """A section is in the menu of every page."""

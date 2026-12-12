@@ -129,6 +129,11 @@ def object_label(path, flavor):
     return encode(["object", path, flavor])
 
 
+def missing_label(path):
+    """On a 404: there is nothing at this path."""
+    return encode(["missing", path])
+
+
 def uid_label(uid, flavor):
     return encode(["uid", uid, flavor])
 
@@ -452,6 +457,26 @@ def labels_of_page(request, context):
     return sorted(labels)
 
 
+def labels_of_missing_page(request):
+    """The labels of a 404: for the address, and for each folder in it."""
+    if recorder(request) is None:
+        return None
+    site = site_path()
+    if site is None:
+        return None
+    try:
+        # Not the objects that were found: those can be acquired.
+        path = "/".join(request.physicalPathFromURL(request["ACTUAL_URL"]))
+    except ValueError:
+        return None
+    path = path.replace("/++api++", "", 1).rstrip("/")
+    if not path.startswith(site + "/"):
+        return None
+    paths = [path, *ancestors(path, site)][:-1]
+    # The highest ones, for an address that somebody made very long.
+    return sorted(missing_label(path) for path in paths[-MAX_HEADER_LABELS:])
+
+
 #
 # After a change
 #
@@ -540,6 +565,8 @@ def expire_change(path, before, after):
             before.interfaces | after.interfaces,
             flavors,
         )
+    if not before.exists:
+        labels.add(missing_label(path))
     expire(labels)
 
 
@@ -556,6 +583,26 @@ def expire_order(path):
         if distance <= MAX_DEPTH:
             labels.add(search_label(base, distance, ANY, POSITION))
     expire(labels)
+
+
+def expire_object(path):
+    """The page at ``path`` changed, and not what others show of it."""
+    site = site_path()
+    if site is not None:
+        expire({object_label(path, UNRESTRICTED), overflow_label(site)})
+
+
+def expire_below(path):
+    """Something changed that is on the page at ``path`` and all below it."""
+    site = site_path()
+    if site is not None:
+        expire(
+            {
+                object_label(path, UNRESTRICTED),
+                object_label(path, TITLE),
+                overflow_label(site),
+            }
+        )
 
 
 def expire_site():

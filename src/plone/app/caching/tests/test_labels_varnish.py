@@ -158,7 +158,8 @@ class ThroughVarnish:
         # The purge of what the test itself has added.
         self.wait()
         for path in self.pages:
-            self.assertEqual(self.visit(path).status_code, 200, path)
+            status = 404 if path in self.missing else 200
+            self.assertEqual(self.visit(path).status_code, status, path)
             self.assertEqual(
                 self.visit(path).headers["X-Cache"], "HIT", f"{path} is not cached"
             )

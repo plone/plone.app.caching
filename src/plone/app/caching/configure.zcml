@@ -63,6 +63,8 @@
   <subscriber handler=".labels.setting_added" />
   <subscriber handler=".labels.setting_modified" />
   <subscriber handler=".labels.setting_removed" />
+  <subscriber handler=".portlets.assignments_changed" />
+  <subscriber handler=".portlets.assignment_modified" />
 
   <!-- ILastModified adapters -->
   <adapter factory=".lastmodified.PageTemplateDelegateLastModified" />
