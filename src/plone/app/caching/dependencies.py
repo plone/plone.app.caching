@@ -490,6 +490,9 @@ class Pending:
     def __init__(self, proxies):
         self.proxies = proxies
         self.labels = set()
+        # The purger has a thread for a server, which keeps a script running.
+        request = getRequest()
+        self.in_script = request is None or request.get("PUBLISHED") is None
 
     def send(self, success):
         if not success or not self.labels:
@@ -500,8 +503,8 @@ class Pending:
         self.purge(purger)
         if REPEAT_AFTER:
             timer = threading.Timer(REPEAT_AFTER, self.purge, (purger,))
-            # Don't keep a script or a stopping instance waiting.
-            timer.daemon = True
+            # A script waits for this, a server that stops does not.
+            timer.daemon = not self.in_script
             timer.start()
 
     def purge(self, purger):
@@ -509,7 +512,12 @@ class Pending:
         for start in range(0, len(labels), MAX_LABELS_PER_PURGE):
             chunk = labels[start : start + MAX_LABELS_PER_PURGE]
             for url in getURLsToPurge(PURGE_VIEW + ",".join(chunk), self.proxies):
-                purger.purgeAsync(url)
+                if not self.in_script:
+                    purger.purgeAsync(url)
+                    continue
+                result = purger.purgeSync(url)
+                if result and result[0] == "ERROR":
+                    logger.warning("Cannot purge %s", url)
 
 
 def expire(labels):

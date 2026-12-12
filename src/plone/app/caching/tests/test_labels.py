@@ -1,4 +1,6 @@
 from DateTime import DateTime
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer
 from plone.app.caching import dependencies
 from plone.app.caching.interfaces import IPloneCacheSettings
 from plone.app.caching.testing import PLONE_APP_CACHING_FUNCTIONAL_TESTING
@@ -39,6 +41,9 @@ from zope.interface import Interface
 from zope.lifecycleevent import ObjectModifiedEvent
 
 import re
+import subprocess
+import sys
+import threading
 import transaction
 import unittest
 
@@ -147,7 +152,7 @@ class LabelsTestCase(unittest.TestCase):
 
     def expired(self):
         labels = set()
-        for url in self.purger._async:
+        for url in self.purger._async + self.purger._sync:
             if dependencies.PURGE_VIEW in url:
                 labels.update(url.rpartition("/")[2].split(","))
         return labels
@@ -555,7 +560,7 @@ class TestLabels(LabelsTestCase):
         self.purger.reset()
         self.edit(self.item, title="Changed")
         transaction.abort()
-        self.assertEqual(self.purger._async, [])
+        self.assertEqual(self.expired(), set())
 
     def test_logged_in(self):
         browser = Browser(self.app)
@@ -634,6 +639,45 @@ class TestLabels(LabelsTestCase):
         match = re.search(r"s-maxage=(\d+)", self.get("/news").headers["Cache-Control"])
         self.assertLessEqual(int(match.group(1)), 300)
         self.assertGreater(int(match.group(1)), 200)
+
+
+SCRIPT = """
+from plone.app.caching import dependencies
+from plone.cachepurging.interfaces import IPurger
+from plone.cachepurging.purger import DefaultPurger
+from zope.component import provideUtility
+import sys
+
+provideUtility(DefaultPurger(), IPurger)
+dependencies.REPEAT_AFTER = 1
+pending = dependencies.Pending((sys.argv[1],))
+pending.labels.add("label")
+pending.send(True)
+"""
+
+
+class TestScript(unittest.TestCase):
+    def test_script_ends(self):
+        """A script sends everything before it ends, and it does end."""
+        received = []
+
+        class Proxy(BaseHTTPRequestHandler):
+            def do_PURGE(self):
+                received.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        subprocess.run([sys.executable, "-c", SCRIPT, url], check=True, timeout=60)
+        self.assertEqual(received, ["/@@purge-labels/label"] * 2)
 
 
 def notify_container_modified(container):
