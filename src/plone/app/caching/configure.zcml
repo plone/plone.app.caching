@@ -49,6 +49,20 @@
   <subscriber handler=".purge.purgeOnWorkflow" />
 
 
+  <!-- Cache labels: expire only the pages that show what changed -->
+  <zcml:customAction
+      handler=".patches.apply"
+      order="1000001"
+      />
+  <adapter
+      factory=".labels.Labels"
+      name="plone.app.caching.labels"
+      />
+  <subscriber handler=".labels.order_changed" />
+  <subscriber handler=".labels.setting_added" />
+  <subscriber handler=".labels.setting_modified" />
+  <subscriber handler=".labels.setting_removed" />
+
   <!-- ILastModified adapters -->
   <adapter factory=".lastmodified.PageTemplateDelegateLastModified" />
   <adapter factory=".lastmodified.FSPageTemplateDelegateLastModified" />

@@ -60,6 +60,17 @@ class IPloneCacheSettings(Interface):
         ),
     )
 
+    cacheLabels = schema.Bool(
+        title=_("Cache labels"),
+        description=_(
+            "Tell the caching proxy what each page shows, and expire only the "
+            "pages that show what changed. The proxy must support it: "
+            "HTTP Cache Groups (RFC 9875)."
+        ),
+        default=False,
+        required=False,
+    )
+
     cacheStopRequestVariables = schema.Tuple(
         title=_("Request variables that prevent caching"),
         description=_("Variables in the request that prevent caching if present"),

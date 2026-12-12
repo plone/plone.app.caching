@@ -1,0 +1,134 @@
+"""Put the cache labels on pages, and on the response to a change."""
+
+from AccessControl import getSecurityManager
+from DateTime import DateTime
+from plone.app.caching import dependencies
+from plone.app.caching.operations.utils import getContext
+from plone.registry.interfaces import IRecordAddedEvent
+from plone.registry.interfaces import IRecordModifiedEvent
+from plone.registry.interfaces import IRecordRemovedEvent
+from plone.transformchain.interfaces import ITransform
+from Products.CMFCore.indexing import processQueue
+from Products.CMFCore.interfaces import ICatalogTool
+from Products.ZCatalog.ZCatalog import ZCatalog
+from zope.component import adapter
+from zope.component import queryUtility
+from zope.container.interfaces import IContainerModifiedEvent
+from zope.interface import implementer
+from zope.interface import Interface
+
+import re
+
+SMAXAGE = re.compile(r"(s-maxage=)(\d+)")
+
+
+# When one of these passes, a page can change without a change in the catalog:
+# publication, expiration, and the begin and end of an event.
+DATE_INDEXES = ("effective", "expires", "start", "end")
+# For a repeated event the catalog does not tell the next date.
+UNKNOWN_DATE = 60
+
+
+def seconds_to_next_date(catalog):
+    """The time until the first date that changes a page by itself.
+
+    Nothing is changed or indexed at that moment, so no label is sent.
+    """
+    now = DateTime()
+    result = None
+    for index in DATE_INDEXES:
+        if index not in catalog.indexes():
+            continue
+        # Straight from ZCatalog: not a search of the page itself.
+        brains = ZCatalog.searchResults(
+            catalog,
+            {
+                index: {"query": now, "range": "min"},
+                "sort_on": index,
+                "sort_limit": 1,
+            },
+        )
+        for brain in brains[:1]:
+            value = getattr(brain, index, None)
+            try:
+                seconds = int((DateTime(value) - now) * 86400)
+            except Exception:
+                seconds = 0
+            if seconds <= 0:
+                seconds = UNKNOWN_DATE
+            result = seconds if result is None else min(result, seconds)
+    return result
+
+
+@implementer(ITransform)
+@adapter(Interface, Interface)
+class Labels:
+    # After the headers of plone.caching (12000), before the RAM cache (90000).
+    order = 80000
+
+    def __init__(self, published, request):
+        self.published = published
+        self.request = request
+
+    def transformBytes(self, result, encoding):
+        self.set_headers()
+
+    def transformUnicode(self, result, encoding):
+        self.set_headers()
+
+    def transformIterable(self, result, encoding):
+        self.set_headers()
+
+    def set_headers(self):
+        response = self.request.response
+        if self.request.get("REQUEST_METHOD") not in ("GET", "HEAD"):
+            # The changes that are still in the indexing queue, too.
+            if dependencies.is_enabled():
+                processQueue()
+                labels = dependencies.pending_labels()
+                if 0 < len(labels) <= dependencies.MAX_HEADER_LABELS:
+                    response.setHeader(
+                        dependencies.INVALIDATION_HEADER,
+                        dependencies.format_groups(labels),
+                    )
+            return
+        if response.getStatus() != 200 or response.getHeader(dependencies.HEADER):
+            # A 304 was not rendered: its labels are incomplete, and a proxy
+            # would put them in place of the ones it has.  A page from the RAM
+            # cache has the labels of when it was rendered.
+            return
+        if getSecurityManager().getUser().getId() is not None:
+            return
+        labels = dependencies.labels_of_page(self.request, getContext(self.published))
+        if labels is None:
+            return
+        response.setHeader(dependencies.HEADER, dependencies.format_groups(labels))
+        self.limit_age(response)
+
+    def limit_age(self, response):
+        cache_control = response.getHeader("Cache-Control") or ""
+        match = SMAXAGE.search(cache_control)
+        catalog = queryUtility(ICatalogTool)
+        if match is None or catalog is None:
+            return
+        seconds = seconds_to_next_date(catalog)
+        if seconds is not None and seconds < int(match.group(2)):
+            response.setHeader(
+                "Cache-Control", SMAXAGE.sub(rf"\g<1>{seconds}", cache_control)
+            )
+
+
+@adapter(IContainerModifiedEvent)
+def order_changed(event):
+    path = getattr(event.object, "getPhysicalPath", None)
+    if path is not None and dependencies.is_enabled():
+        dependencies.expire_order("/".join(path()))
+
+
+def _setting_changed(event):
+    dependencies.expire_site()
+
+
+setting_added = adapter(IRecordAddedEvent)(lambda event: _setting_changed(event))
+setting_modified = adapter(IRecordModifiedEvent)(lambda event: _setting_changed(event))
+setting_removed = adapter(IRecordRemovedEvent)(lambda event: _setting_changed(event))
