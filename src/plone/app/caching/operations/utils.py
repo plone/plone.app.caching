@@ -19,7 +19,6 @@ import dateutil.parser
 import dateutil.tz
 import logging
 import re
-import time
 import wsgiref.handlers
 
 PAGE_CACHE_KEY = "plone.app.caching.operations.ramcache"
@@ -484,12 +483,7 @@ def formatDateTime(dt):
     If the datetime object is timezone-naive, it is assumed to be local time.
     """
 
-    # We have to pass local time to format_date_time()
-
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(dateutil.tz.tzlocal())
-
-    return wsgiref.handlers.format_date_time(time.mktime(dt.timetuple()))
+    return wsgiref.handlers.format_date_time(dt.timestamp())
 
 
 def parseDateTime(str):
