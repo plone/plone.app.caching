@@ -94,6 +94,9 @@ POSITION_INDEX = "getObjPositionInParent"
 DATE = "Date"
 INTERFACES = "object_provides"
 EXCLUDED = "exclude_from_nav"
+# The interface that Dexterity makes for a content type.  Its name has the time
+# of the last change of that type.
+GENERATED = "plone.dexterity.schema.generated."
 
 
 #
@@ -317,6 +320,12 @@ class Snapshot:
                 continue
             if isinstance(value, list):
                 value = sorted(value, key=str)
+            if name == INTERFACES and value:
+                value = [
+                    identifier
+                    for identifier in value
+                    if not identifier.startswith(GENERATED)
+                ]
             self.indexes[name] = value
 
     @property

@@ -182,6 +182,17 @@ class TestLabels(LabelsTestCase):
             kept=["/about", "/about/page", "/about/deep/leaf", ""],
         )
 
+    def test_text_after_a_change_of_the_content_type(self):
+        """That changes an internal interface of each item, at its next edit."""
+        self.registry["plone.navigation_depth"] = 3
+        self.portal.portal_types.Document.description = "Changed"
+        transaction.commit()
+        self.assertExpires(
+            lambda: self.edit(self.page, text=RichTextValue("<p>Other text</p>")),
+            expired=["/about/page"],
+            kept=["", "/news", "/news/item", "/about/deep/leaf"],
+        )
+
     def test_title(self):
         self.assertExpires(
             lambda: self.edit(self.item, title="Changed"),
