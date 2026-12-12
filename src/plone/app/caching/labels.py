@@ -2,7 +2,9 @@
 
 from AccessControl import getSecurityManager
 from DateTime import DateTime
+from hashlib import blake2b
 from plone.app.caching import dependencies
+from plone.app.caching.interfaces import IRAMCached
 from plone.app.caching.operations.utils import getContext
 from plone.registry.interfaces import IRecordAddedEvent
 from plone.registry.interfaces import IRecordModifiedEvent
@@ -16,6 +18,7 @@ from zope.component import queryUtility
 from zope.container.interfaces import IContainerModifiedEvent
 from zope.interface import implementer
 from zope.interface import Interface
+from zope.interface import noLongerProvides
 from ZPublisher.interfaces import IPubBeforeCommit
 
 import re
@@ -72,15 +75,21 @@ class Labels:
         self.request = request
 
     def transformBytes(self, result, encoding):
-        self.set_headers()
+        if self.set_headers():
+            self.identify(result)
 
     def transformUnicode(self, result, encoding):
-        self.set_headers()
+        if self.set_headers():
+            self.identify(result.encode(encoding))
 
     def transformIterable(self, result, encoding):
-        self.set_headers()
+        if self.set_headers():
+            result = b"".join(result)
+            self.identify(result)
+            return result
 
     def set_headers(self):
+        """Returns True for a page that a proxy stores with its labels."""
         response = self.request.response
         if self.request.get("REQUEST_METHOD") not in ("GET", "HEAD"):
             return
@@ -96,6 +105,26 @@ class Labels:
             return
         response.setHeader(dependencies.HEADER, dependencies.format_groups(labels))
         self.limit_age(response)
+        return bool(SMAXAGE.search(response.getHeader("Cache-Control") or ""))
+
+    def identify(self, body):
+        """Make sure that an expired page is rendered again.
+
+        The ETag of the caching operation only knows about some changes, such as
+        those in the catalog.  After another one, such as a setting, the proxy
+        and the browser would get a 304 for the old page, and the RAM cache
+        would return it.  So the ETag says what is in the page.  Plone never
+        answers it with a 304, but the proxy does.
+        """
+        response = self.request.response
+        if self.request.get("REQUEST_METHOD") == "GET":
+            digest = blake2b(body, digest_size=16).hexdigest()
+            response.setHeader("ETag", f'"{digest}"', literal=1)
+        elif response.getHeader("ETag"):
+            # HEAD: there is no body.
+            del response.headers["etag"]
+        if IRAMCached.providedBy(self.request):
+            noLongerProvides(self.request, IRAMCached)
 
     def limit_age(self, response):
         cache_control = response.getHeader("Cache-Control") or ""

@@ -19,7 +19,7 @@ from plone.cachepurging.interfaces import IPurger
 from plone.cachepurging.purger import DefaultPurger
 from plone.registry.interfaces import IRegistry
 from plone.testing import Layer
-from plone.testing.zope import WSGI_SERVER_FIXTURE
+from plone.testing.zope import WSGIServer
 from Products.SiteAccess.VirtualHostMonster import manage_addVirtualHostMonster
 from unittest import mock
 from zope.component import getUtility
@@ -28,6 +28,7 @@ from zope.component import provideUtility
 import os
 import requests
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -45,8 +46,18 @@ def docker(*args):
     ).stdout.strip()
 
 
+class PloneServer(WSGIServer):
+    """Plone where the Varnish container can reach it."""
+
+    def setUpServer(self):
+        if sys.platform == "linux":
+            # Docker Desktop forwards to localhost.  Docker on Linux doesn't.
+            self.host = "0.0.0.0"
+        super().setUpServer()
+
+
 class VarnishLayer(Layer):
-    defaultBases = (WSGI_SERVER_FIXTURE,)
+    defaultBases = (PloneServer(),)
 
     def setUp(self):
         source = Path(__file__).parent / "data" / "varnish.vcl"
@@ -124,10 +135,10 @@ class ThroughVarnish:
         # The last one is out of the queue, but maybe not answered yet.
         time.sleep(0.1)
 
-    def visit(self, path):
+    def visit(self, path, **headers):
         return requests.get(
             self.varnish + self.prefix + (path or "/"),
-            headers=self.headers,
+            headers={**self.headers, **headers},
             allow_redirects=False,
         )
 
@@ -144,6 +155,8 @@ class ThroughVarnish:
         ).text
 
     def assertExpires(self, change, expired=(), kept=()):
+        # The purge of what the test itself has added.
+        self.wait()
         for path in self.pages:
             self.assertEqual(self.visit(path).status_code, 200, path)
             self.assertEqual(
@@ -200,6 +213,29 @@ class TestLabelsVarnish(ThroughVarnish, test_labels.TestLabels):
         while "Changed" not in self.html("/news/item"):
             self.assertLess(time.time(), deadline, "stale")
             time.sleep(0.2)
+
+    def test_expired_page_is_rendered_again(self):
+        """Not a 304 because of an ETag that does not know what changed."""
+        registry = getUtility(IRegistry)
+        registry["plone.app.caching.moderateCaching.etags"] = (
+            "userid",
+            "catalogCounter",
+        )
+        registry["plone.app.caching.moderateCaching.ramCache"] = True
+        transaction.commit()
+        self.wait()
+        self.assertNotIn("Other title", self.html("/news"))
+        page = self.visit("/news")
+        self.assertEqual(page.headers["X-Cache"], "HIT")
+        old = {"If-None-Match": page.headers["ETag"]}
+        self.assertEqual(self.visit("/news", **old).status_code, 304)
+        registry["plone.site_title"] = "Other title"
+        transaction.commit()
+        self.wait()
+        self.assertIn("Other title", self.origin("/news"))
+        # A browser that has the old page.
+        self.assertIn("Other title", self.visit("/news", **old).text)
+        self.assertIn("Other title", self.html("/news"))
 
     def test_headers(self):
         """Labels stay between Plone and Varnish."""
