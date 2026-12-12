@@ -1,4 +1,4 @@
-"""The labels on the JSON that Volto gets.  Needs plone.restapi."""
+"""The labels on the JSON that Volto gets."""
 
 from plone.app.caching.testing import PLONE_APP_CACHING_FIXTURE
 from plone.app.caching.tests import test_labels
@@ -11,12 +11,6 @@ from plone.testing.zope import Browser
 
 import json
 import transaction
-import unittest
-
-try:
-    import plone.restapi  # noqa: F401
-except ImportError:
-    raise unittest.SkipTest("plone.restapi is not installed")
 
 
 class RestAPILayer(PloneSandboxLayer):
@@ -24,6 +18,7 @@ class RestAPILayer(PloneSandboxLayer):
 
     def setUpZope(self, app, configurationContext):
         import plone.rest
+        import plone.restapi
 
         self.loadZCML(package=plone.rest, name="meta.zcml")
         self.loadZCML(package=plone.rest)

@@ -31,15 +31,12 @@ from zope.annotation.interfaces import IAnnotations
 from zope.component import queryUtility
 from zope.component.hooks import getSite
 from zope.globalrequest import getRequest
+from zope.interface import providedBy
 
 import base64
 import logging
+import threading
 import transaction
-
-try:
-    from plone.rest.interfaces import IAPIRequest
-except ImportError:
-    IAPIRequest = None
 
 logger = logging.getLogger("plone.app.caching")
 
@@ -61,6 +58,12 @@ MAX_LABELS_PER_PURGE = 100
 MAX_DEPTH = 3
 # A search for more content types than this gets the label for "any type".
 MAX_TYPES = 12
+
+# A page can be rendered with the old content while the change is committed, and
+# reach the proxy after the labels have expired.  With ZEO or RelStorage another
+# instance can have the old content for a moment too.  So the labels are sent
+# again after this many seconds; 0 for not.
+REPEAT_AFTER = 5
 
 ANY = "*"
 
@@ -382,6 +385,14 @@ def is_enabled():
     return bool(getattr(settings, "cacheLabels", False))
 
 
+def is_api_request(request):
+    """By name: plone.rest is not a dependency of this package."""
+    return any(
+        interface.__identifier__ == "plone.rest.interfaces.IAPIRequest"
+        for interface in providedBy(request).flattened()
+    )
+
+
 def recorder(request=None):
     """The set with the labels of the current page, or None."""
     if request is None:
@@ -408,8 +419,9 @@ def record_search(query, unrestricted=False):
     site = site_path()
     if site is not None:
         # The JSON of plone.restapi can have the modification date of results.
-        api = IAPIRequest is not None and IAPIRequest.providedBy(getRequest())
-        labels.update(labels_of_search(query, site, unrestricted, api))
+        labels.update(
+            labels_of_search(query, site, unrestricted, is_api_request(getRequest()))
+        )
 
 
 def record_object(path):
@@ -460,6 +472,14 @@ class Pending:
         purger = queryUtility(IPurger)
         if purger is None:
             return
+        self.purge(purger)
+        if REPEAT_AFTER:
+            timer = threading.Timer(REPEAT_AFTER, self.purge, (purger,))
+            # Don't keep a script or a stopping instance waiting.
+            timer.daemon = True
+            timer.start()
+
+    def purge(self, purger):
         labels = sorted(self.labels)
         for start in range(0, len(labels), MAX_LABELS_PER_PURGE):
             chunk = labels[start : start + MAX_LABELS_PER_PURGE]

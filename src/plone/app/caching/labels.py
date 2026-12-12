@@ -16,6 +16,7 @@ from zope.component import queryUtility
 from zope.container.interfaces import IContainerModifiedEvent
 from zope.interface import implementer
 from zope.interface import Interface
+from ZPublisher.interfaces import IPubBeforeCommit
 
 import re
 
@@ -82,15 +83,6 @@ class Labels:
     def set_headers(self):
         response = self.request.response
         if self.request.get("REQUEST_METHOD") not in ("GET", "HEAD"):
-            # The changes that are still in the indexing queue, too.
-            if dependencies.is_enabled():
-                processQueue()
-                labels = dependencies.pending_labels()
-                if 0 < len(labels) <= dependencies.MAX_HEADER_LABELS:
-                    response.setHeader(
-                        dependencies.INVALIDATION_HEADER,
-                        dependencies.format_groups(labels),
-                    )
             return
         if response.getStatus() != 200 or response.getHeader(dependencies.HEADER):
             # A 304 was not rendered: its labels are incomplete, and a proxy
@@ -116,6 +108,27 @@ class Labels:
             response.setHeader(
                 "Cache-Control", SMAXAGE.sub(rf"\g<1>{seconds}", cache_control)
             )
+
+
+@adapter(IPubBeforeCommit)
+def set_invalidation_header(event):
+    """The labels that expire, on the response to a change.
+
+    Not in the transform: that is skipped for a response without a body, such
+    as a redirect.
+    """
+    request = event.request
+    if request.get("REQUEST_METHOD") in ("GET", "HEAD"):
+        return
+    if not dependencies.is_enabled():
+        return
+    # The changes that are still in the indexing queue, too.
+    processQueue()
+    labels = dependencies.pending_labels()
+    if 0 < len(labels) <= dependencies.MAX_HEADER_LABELS:
+        request.response.setHeader(
+            dependencies.INVALIDATION_HEADER, dependencies.format_groups(labels)
+        )
 
 
 @adapter(IContainerModifiedEvent)

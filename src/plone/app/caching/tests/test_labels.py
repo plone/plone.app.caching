@@ -17,6 +17,7 @@ from plone.portlets.interfaces import IPortletAssignmentMapping
 from plone.portlets.interfaces import IPortletManager
 from plone.registry.interfaces import IRegistry
 from plone.testing.zope import Browser
+from unittest import mock
 from urllib.error import HTTPError
 from zope.component import getMultiAdapter
 from zope.component import getUtility
@@ -52,6 +53,10 @@ class LabelsTestCase(unittest.TestCase):
     layer = PLONE_APP_CACHING_FUNCTIONAL_TESTING
 
     def setUp(self):
+        # No PURGE of one test during the next one.
+        patcher = mock.patch.object(dependencies, "REPEAT_AFTER", 0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.app = self.layer["app"]
         self.portal = self.layer["portal"]
         applyProfile(self.portal, "plone.app.caching:with-caching-proxy")

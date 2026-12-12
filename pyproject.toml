@@ -69,10 +69,15 @@ target = "plone"
 test = [
     "persistent",
     "plone.app.contenttypes[test]",
+    "plone.app.portlets",
     "plone.app.testing",
     "plone.app.textfield",
     "plone.behavior",
+    "plone.portlets",
+    "plone.rest",
+    "plone.restapi",
     "plone.testing",
+    "requests",
     "transaction",
 ]
 
