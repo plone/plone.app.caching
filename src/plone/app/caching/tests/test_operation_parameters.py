@@ -139,7 +139,7 @@ class TestOperationParameters(unittest.TestCase):
         )
         self.assertIn(testText, browser.contents)
         self.assertEqual(
-            "max-age=86400, proxy-revalidate, public", browser.headers["Cache-Control"]
+            "max-age=86400, must-revalidate, public", browser.headers["Cache-Control"]
         )
         self.assertEqual("X-Anonymous", browser.headers["Vary"])
         self.assertNotIn("Etag", browser.headers)

@@ -267,7 +267,7 @@ class ResponseModificationHelpersTest(unittest.TestCase):
 
         self.assertEqual(200, response.getStatus())
         self.assertEqual(
-            "max-age=60, proxy-revalidate, public", response.getHeader("Cache-Control")
+            "max-age=60, must-revalidate, public", response.getHeader("Cache-Control")
         )
         self.assertIsNone(response.getHeader("Last-Modified"))
         self.assertIsNone(response.getHeader("ETag", literal=1))
@@ -303,7 +303,7 @@ class ResponseModificationHelpersTest(unittest.TestCase):
 
         self.assertEqual(200, response.getStatus())
         self.assertEqual(
-            "max-age=60, proxy-revalidate, public", response.getHeader("Cache-Control")
+            "max-age=60, must-revalidate, public", response.getHeader("Cache-Control")
         )
         self.assertEqual(nowFormatted, response.getHeader("Last-Modified"))
         self.assertEqual('"|foo|bar|"', response.getHeader("ETag", literal=1))
