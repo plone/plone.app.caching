@@ -57,10 +57,11 @@ def _uncatalog_object_path(uid, *args, **kw):
     return uid
 
 
-def _wrap_get_object(original):
+def _wrap_get_object(original, unrestricted=False):
     @functools.wraps(original)
     def wrapper(self, *args, **kw):
-        dependencies.record_object(self.getPath())
+        portal_type = getattr(self, "portal_type", None)
+        dependencies.record_object(self.getPath(), portal_type, unrestricted)
         return original(self, *args, **kw)
 
     return wrapper
@@ -72,7 +73,9 @@ def _wrap_display(original):
     @functools.wraps(original)
     def wrapper(self, *args, **kw):
         result = original(self, *args, **kw)
-        dependencies.expire_object("/".join(self.getPhysicalPath()))
+        dependencies.expire_object(
+            "/".join(self.getPhysicalPath()), getattr(self, "portal_type", None)
+        )
         return result
 
     return wrapper
@@ -94,7 +97,7 @@ def apply():
     _patch(CatalogTool, "catalog_object", _wrap_change, _catalog_object_path)
     _patch(CatalogTool, "uncatalog_object", _wrap_change, _uncatalog_object_path)
     _patch(AbstractCatalogBrain, "getObject", _wrap_get_object)
-    _patch(AbstractCatalogBrain, "_unrestrictedGetObject", _wrap_get_object)
+    _patch(AbstractCatalogBrain, "_unrestrictedGetObject", _wrap_get_object, True)
     _patch(BrowserDefaultMixin, "setLayout", _wrap_display)
     _patch(BrowserDefaultMixin, "setDefaultPage", _wrap_display)
     if portlets is not None:

@@ -1,22 +1,28 @@
 """Cache labels: which pages show what, and which pages a change affects.
 
-A page that is rendered for an anonymous visitor gets a header with labels, one
-for each thing it depends on.  A caching proxy keeps those labels with its copy
-of the page.  When content changes, Plone sends the labels that the change
-affects, and the proxy expires only the pages that have one of them.
+A page that is rendered for an anonymous visitor gets a header with at most five
+labels.  A caching proxy keeps those with its copy of the page.  When content
+changes, Plone sends the labels that the change affects, and the proxy expires
+only the pages that have one of them.
 
-Both sides are derived from the catalog:
+The labels of a page:
 
-- Each search while a page is rendered leaves labels for the part of the site,
-  and the content types, that the search looks in.  A listing, a collection, a
-  portlet and the navigation are all catalog searches, so templates and views
-  need no changes.
-- Each change of the catalog is compared with what the catalog had before.
-  A label is only sent when something changed that a listing can show.
+1. the site: a setting, the theme, or the front page itself changed;
+2. the menu: an item that is in it changed;
+3. the page itself;
+4. and 5. what else the page shows: "news items below /news", "the items in
+   /about".
 
-The labels of a search are broader than the search: they say "news items below
-/news", not "news items below /news with the keyword plone".  So a page may be
-expired when nothing on it changed, but not the other way around.
+While a page is rendered, each search in the catalog is recorded.  A listing, a
+collection, a portlet and the navigation are all catalog searches, so templates
+and views need no changes.  What was recorded is merged until it fits: ten news
+items become "the items in /news".  So a page may be expired when nothing on it
+changed, but not the other way around.
+
+The work is done by the change, which happens far less often than a visit.  It
+compares the item with what the catalog had before, and sends all labels that
+can stand for the item.  For the title of a folder, which is in the breadcrumbs
+of all pages below it, it looks up those pages.
 """
 
 from Acquisition import aq_base
@@ -27,6 +33,9 @@ from plone.cachepurging.interfaces import IPurger
 from plone.cachepurging.utils import getURLsToPurge
 from plone.cachepurging.utils import isCachePurgingEnabled
 from plone.registry.interfaces import IRegistry
+from Products.CMFCore.interfaces import ICatalogTool
+from Products.ZCatalog.ZCatalog import ZCatalog
+from typing import NamedTuple
 from zope.annotation.interfaces import IAnnotations
 from zope.component import queryUtility
 from zope.component.hooks import getSite
@@ -34,6 +43,7 @@ from zope.globalrequest import getRequest
 from zope.interface import providedBy
 
 import base64
+import itertools
 import logging
 import threading
 import transaction
@@ -49,15 +59,18 @@ INVALIDATION_HEADER = "Cache-Group-Invalidation"
 PURGE_VIEW = "/@@purge-labels/"
 ANNOTATION = "plone.app.caching.labels"
 
-# Varnish has a limit of 8 KB for one header; a label takes 12 bytes.
+# On a page.
+MAX_PAGE_LABELS = 5
+# For the response to a change.  Varnish has a limit of 8 KB for one header; a
+# label takes 12 bytes.  With more, only the PURGE requests have them.
 MAX_HEADER_LABELS = 400
 MAX_LABELS_PER_PURGE = 100
 
-# A search up to this many levels deep gets a label for each level, a deeper
-# one gets the label for "everything below".
-MAX_DEPTH = 3
-# A search for more content types than this gets the label for "any type".
-MAX_TYPES = 12
+# More different things than this on one page are not compared with each other:
+# the page gets the label for "any change".
+MAX_MERGE = 30
+# When a folder changes that has more pages below it than this, all pages expire.
+MAX_BELOW = 500
 
 # A page can be rendered with the old content while the change is committed, and
 # reach the proxy after the labels have expired.  With ZEO or RelStorage another
@@ -67,14 +80,22 @@ MAX_TYPES = 12
 REPEAT_AFTER = 7
 
 ANY = "*"
+# Sent with every change.  Plone puts it on no page itself: Volto makes a page
+# from several responses, and uses it when those have too many labels together.
+ANY_CHANGE = "any"
 
-# Who can see the results of a search, and what it looks at.
-STRUCTURE = "s"  # what a visitor may see, all but the fields below
-MINOR = "m"  # also the fields that change with every edit
-NAVIGATION = "n"  # as STRUCTURE, not of an item that is excluded from navigation
-POSITION = "p"  # the order in a folder
-TITLE = "t"  # as STRUCTURE, also of an item that a visitor may not see
-UNRESTRICTED = "u"  # any change of any item
+# How much a page shows of an item.  A change sends its level and all above it.
+VISIBLE = 0  # what a visitor can see in a listing
+EDITED = 1  # also the fields that change with every edit, such as the date
+ALL = 2  # any change, also of an item that a visitor may not see
+LEVELS = (VISIBLE, EDITED, ALL)
+
+# What a page shows.
+ITEM = "item"  # the item at the path
+CHILDREN = "children"  # that item, and the items in it
+BELOW = "below"  # that item, and all below it
+MENU = "menu"  # the menu that starts at the path, ``what`` is its depth
+UID = "uid"  # an item that does not exist, for instance in a broken link
 
 # These change with each edit.  A search that uses one of them is affected by
 # every change; for other searches they are ignored.
@@ -124,31 +145,97 @@ def site_label(site):
     return encode(["site", site])
 
 
-def overflow_label(site):
-    """On a page with too many labels: any change in the site."""
-    return encode(["overflow", site])
-
-
-def object_label(path, flavor):
-    return encode(["object", path, flavor])
-
-
 def missing_label(path):
     """On a 404: there is nothing at this path."""
     return encode(["missing", path])
 
 
-def uid_label(uid, flavor):
-    return encode(["uid", uid, flavor])
+class Shows(NamedTuple):
+    """Something that a page shows."""
+
+    scope: str
+    path: str
+    level: int = ALL
+    # The content type, ``ANY``, the identifier of an interface, or a depth.
+    what: str = ANY
+
+    def label(self, site):
+        if self.scope == ITEM and self.path == site:
+            return site_label(site)
+        what = ANY if self.scope == ITEM else self.what
+        return encode([self.scope, self.path, what, str(self.level)])
+
+    def covers(self, other):
+        """Is each change of ``other`` also one of this?"""
+        if self == other:
+            return True
+        if self.level < other.level or other.scope == MENU:
+            return False
+        if self.scope == ITEM:
+            return other.scope == ITEM and self.path == other.path
+        if self.scope == CHILDREN:
+            if other.scope == CHILDREN:
+                return self.path == other.path
+            return other.scope == ITEM and self.path in (other.path, parent(other.path))
+        if self.scope == BELOW:
+            return self.what in (ANY, other.what) and is_below(other.path, self.path)
+        return False
+
+    def merge(self, other):
+        """What covers both."""
+        level = max(self.level, other.level)
+        for path in (self.path, parent(self.path)):
+            children = Shows(CHILDREN, path, level)
+            if children.covers(self) and children.covers(other):
+                return children
+        path = self.path
+        while not is_below(other.path, path):
+            path = parent(path)
+        return Shows(BELOW, path, level, self.what if self.what == other.what else ANY)
 
 
-def search_label(path, distance, portal_type, flavor):
-    return encode(["search", path, str(distance), portal_type, flavor])
+def parent(path):
+    return path.rpartition("/")[0]
 
 
-def interface_label(site, interface, flavor):
-    """For a search for an interface instead of a content type, site wide."""
-    return encode(["interface", site, interface, flavor])
+def is_below(path, base):
+    return path == base or path.startswith(base + "/")
+
+
+def fit(shown, size, site):
+    """Merge until there are at most ``size``."""
+    shown = set(shown)
+    if len(shown) > MAX_MERGE:
+        # Many items, often from the same folder.
+        items = {item for item in shown if item.scope == ITEM and item.path != site}
+        shown -= items
+        shown |= {Shows(CHILDREN, parent(item.path), item.level) for item in items}
+    if len(shown) > MAX_MERGE:
+        return {Shows(BELOW, site)}
+    while True:
+        # One by one: two can cover each other.
+        for item in sorted(shown):
+            if any(other != item and other.covers(item) for other in shown):
+                shown.remove(item)
+        if len(shown) <= size:
+            return shown
+        # The two that are closest to each other in the site.
+        first, second = max(
+            itertools.combinations(sorted(shown), 2), key=lambda pair: _closeness(*pair)
+        )
+        shown -= {first, second}
+        shown.add(first.merge(second))
+
+
+def _closeness(first, second):
+    merged = first.merge(second)
+    return (
+        merged.path.count("/"),
+        merged.what != ANY,
+        merged.scope == CHILDREN,
+        merged in (first, second),
+        -merged.level,
+    )
 
 
 #
@@ -164,30 +251,38 @@ def _as_list(value):
     return [value]
 
 
-def _parse_types(value):
-    """The content types that a search is limited to, or ``[ANY]``."""
+def _parse(value):
+    """The content types or interfaces that a search is for, or ``[ANY]``."""
     if isinstance(value, dict):
         if value.get("not"):
             return [ANY]
         value = value.get("query")
-    types = _as_list(value)
-    if not types or len(types) > MAX_TYPES:
-        return [ANY]
-    return [str(portal_type) for portal_type in types]
+    return [str(name) for name in _as_list(value)] or [ANY]
 
 
-def _path_labels(value, site):
-    """Yield ``(path, distance)`` for each part of the site in a path query."""
+def _setting(name, default=None):
+    registry = queryUtility(IRegistry)
+    return default if registry is None else registry.get(name, default)
+
+
+def menu_depth():
+    return max(_setting("plone.navigation_depth") or 1, 1)
+
+
+def menu_types():
+    return frozenset(_setting("plone.displayed_types") or ())
+
+
+def _parse_path(value, site):
+    """Yield ``(path, depth)`` for each part of the site; depth -1 is all."""
     depth = -1
     navtree = False
+    start = 0
     if isinstance(value, dict):
         depth = value.get("depth", -1)
         navtree = bool(value.get("navtree"))
-        navtree_start = value.get("navtree_start") or 0
+        start = value.get("navtree_start") or 0
         value = value.get("query")
-    paths = [path.rstrip("/") for path in _as_list(value) if path]
-    if not paths:
-        paths = [site]
     try:
         depth = int(depth)
     except (TypeError, ValueError):
@@ -195,74 +290,85 @@ def _path_labels(value, site):
     if navtree and depth < 0:
         # As in the index: one level for each folder.
         depth = 1
-    if depth < 0 or depth > MAX_DEPTH:
-        distances = [ANY]
-    else:
-        distances = list(range(depth + 1))
-    for path in paths:
-        if path != site and not path.startswith(site + "/"):
+    paths = [path.rstrip("/") for path in _as_list(value) if path]
+    for path in paths or [site]:
+        if not is_below(path, site):
             # Relative to the site, or above it.
-            path = site
-            distances = [ANY]
-        bases = [path]
+            yield site, -1
+            continue
+        yield path, depth
         if navtree:
             # The children of each folder on the way to the path.
             # ``navtree_start`` leaves out the first ones.
-            bases = [
-                base
-                for base in (path, *ancestors(path, site))
-                if base.count("/") >= navtree_start
-            ]
-        for base in bases:
-            for distance in distances:
-                yield base, distance
+            for base in ancestors(path, site):
+                if base.count("/") >= start:
+                    yield base, depth
 
 
-def labels_of_search(query, site, unrestricted=False, all_metadata=False):
-    """The labels of a search in the catalog of the site at path ``site``.
+def shown_by_search(query, site, unrestricted=False, all_metadata=False):
+    """What a page shows with a search in the catalog of the site at ``site``.
 
     ``all_metadata``: the page has everything the catalog knows of the results,
     also what changes with every edit.
     """
+    names = set(query)
+    names.update(_as_list(query.get("sort_on")))
+    types = _parse(query.get("portal_type"))
+    in_menu = query.get(EXCLUDED) is False and menu_types().issuperset(types)
+    level = VISIBLE
     if unrestricted:
-        flavors = [UNRESTRICTED]
-    else:
-        names = set(query)
-        names.update(_as_list(query.get("sort_on")))
-        flavors = [MINOR if names & (MINOR_NAMES | {DATE}) else STRUCTURE]
-        if flavors == [STRUCTURE] and query.get(EXCLUDED) is False:
-            flavors = [NAVIGATION]
-        elif all_metadata:
-            flavors = [MINOR]
+        level = ALL
+    elif names & (MINOR_NAMES | {DATE}) or (all_metadata and not in_menu):
+        level = EDITED
 
     uids = query.get("UID")
     if isinstance(uids, dict):
         uids = None if uids.get("not") else uids.get("query")
     uids = _as_list(uids)
     if uids:
-        return {uid_label(str(uid), flavors[0]) for uid in uids}
+        return {Shows(UID, str(uid), level) for uid in uids}
 
-    types = _parse_types(query.get("portal_type"))
-    interfaces = _parse_types(query.get(INTERFACES))
-    if types == [ANY] and interfaces != [ANY] and not unrestricted:
-        return {
-            interface_label(site, interface, flavor)
-            for interface in interfaces
-            for flavor in flavors
-        }
-    parts = list(_path_labels(query.get("path"), site))
-    labels = {
-        search_label(path, distance, portal_type, flavor)
-        for path, distance in parts
-        for portal_type in types
-        for flavor in flavors
-    }
-    if POSITION_INDEX in _as_list(query.get("sort_on")):
+    if len(types) > 1 or POSITION_INDEX in names:
         # When the order changes, the types of the items are not known.
-        labels |= {
-            search_label(path, distance, ANY, POSITION) for path, distance in parts
-        }
-    return labels
+        what = ANY
+    else:
+        what = types[0]
+    interfaces = _parse(query.get(INTERFACES))
+    if what == ANY and len(interfaces) == 1 and level == VISIBLE:
+        what = interfaces[0]
+        # A change has no label for each interface and each folder above it.
+        if what != ANY:
+            return {Shows(BELOW, site, level, what)}
+    shown = set()
+    for path, depth in _parse_path(query.get("path"), site):
+        if in_menu and level == VISIBLE and 0 <= depth <= menu_depth():
+            shown.add(Shows(MENU, path, level, str(depth)))
+        elif depth == 0:
+            shown.add(Shows(ITEM, path, level))
+        elif depth == 1:
+            shown.add(Shows(CHILDREN, path, level))
+        else:
+            shown.add(Shows(BELOW, path, level, what))
+    return shown
+
+
+def find_uids(shown, site):
+    """Replace each ``UID`` by the item."""
+    # Sorted by level: the highest one counts.
+    by_uid = {item.path: item for item in sorted(shown) if item.scope == UID}
+    catalog = queryUtility(ICatalogTool)
+    if not by_uid or catalog is None:
+        return shown
+    result = {item for item in shown if item.scope != UID}
+    # Straight from ZCatalog: not a search of the page itself.
+    for brain in ZCatalog.searchResults(catalog, {"UID": list(by_uid)}):
+        item = by_uid.pop(brain.UID, None)
+        if item is not None:
+            result.add(Shows(ITEM, brain.getPath(), item.level, brain.portal_type))
+    if by_uid:
+        # It may still be added, at any place.
+        result.add(Shows(BELOW, site, VISIBLE))
+    return result
 
 
 #
@@ -273,28 +379,56 @@ def labels_of_search(query, site, unrestricted=False, all_metadata=False):
 def ancestors(path, site):
     """The paths above ``path``, up to and including the site."""
     while path != site and path.startswith(site + "/"):
-        path = path.rpartition("/")[0]
+        path = parent(path)
         yield path
 
 
-def labels_of_change(path, site, uid, portal_types, interfaces, flavors):
-    """All labels that can be on a page that depends on the item at ``path``."""
-    labels = {overflow_label(site)}
-    labels.update(
-        interface_label(site, interface, flavor)
-        for interface in interfaces
-        for flavor in flavors & {STRUCTURE, NAVIGATION, MINOR}
-    )
-    for flavor in flavors:
-        labels.add(object_label(path, flavor))
-        if uid:
-            labels.add(uid_label(uid, flavor))
-        for distance, base in enumerate([path, *ancestors(path, site)]):
-            for portal_type in {ANY, *portal_types}:
-                labels.add(search_label(base, ANY, portal_type, flavor))
-                if distance <= MAX_DEPTH:
-                    labels.add(search_label(base, distance, portal_type, flavor))
+def labels_of_item(path, site, kinds=(), levels=LEVELS):
+    """All labels that can stand for the item at ``path`` on a page.
+
+    ``kinds``: its content type, and its interfaces.
+    """
+    labels = set()
+    for level in levels:
+        labels.add(Shows(ITEM, path, level).label(site))
+        labels.add(Shows(CHILDREN, path, level).label(site))
+        if path != site:
+            labels.add(Shows(CHILDREN, parent(path), level).label(site))
+        for base in (path, *ancestors(path, site)):
+            for kind in {ANY, *kinds}:
+                labels.add(Shows(BELOW, base, level, kind).label(site))
     return labels
+
+
+def labels_of_menu(path, site):
+    """The menus that the item at ``path`` can be in."""
+    deepest = menu_depth()
+    return {
+        Shows(MENU, base, VISIBLE, str(depth)).label(site)
+        for distance, base in enumerate([path, *ancestors(path, site)])
+        for depth in range(distance, deepest + 1)
+    }
+
+
+def labels_below(path, site):
+    """The pages below ``path``: they show something of the folder."""
+    catalog = queryUtility(ICatalogTool)
+    if catalog is None:
+        return {site_label(site)}
+    brains = ZCatalog.searchResults(catalog, {"path": path})
+    if path == site or len(brains) > MAX_BELOW:
+        return {site_label(site)}
+    labels = set()
+    for brain in brains:
+        labels |= labels_of_item(
+            brain.getPath(), site, _kinds(brain.portal_type), levels=(ALL,)
+        )
+    return labels
+
+
+def _kinds(*portal_types):
+    # Missing.Value for what has no type.
+    return {name for name in portal_types if name and isinstance(name, str)}
 
 
 class Snapshot:
@@ -366,25 +500,20 @@ class Snapshot:
 
 
 def compare(before, after, show_modified=False):
-    """The flavors of the labels for the change between two snapshots.
+    """Which levels does the change between two snapshots affect?
 
+    Also returns if anything but the minor fields changed, which is possible
+    for an item that visitors may not see.
     ``show_modified``: listings show visitors when an item was modified.
     """
-    flavors = {UNRESTRICTED}
     changed = before.visible() != after.visible() or (
         show_modified
         and before.metadata.get("ModificationDate")
         != after.metadata.get("ModificationDate")
     )
-    if changed:
-        flavors.add(TITLE)
-    if before.public or after.public:
-        flavors.add(MINOR)
-        if changed:
-            flavors.add(STRUCTURE)
-            if before.in_navigation or after.in_navigation:
-                flavors.add(NAVIGATION)
-    return flavors
+    if not (before.public or after.public):
+        return (ALL,), changed
+    return (LEVELS if changed else (EDITED, ALL)), changed
 
 
 #
@@ -409,7 +538,7 @@ def is_api_request(request):
 
 
 def recorder(request=None):
-    """The set with the labels of the current page, or None."""
+    """The set with what the current page ``Shows``, or None."""
     if request is None:
         request = getRequest()
     if request is None:
@@ -428,51 +557,62 @@ def recorder(request=None):
 
 
 def record_search(query, unrestricted=False):
-    labels = recorder()
-    if labels is None:
+    shown = recorder()
+    if shown is None:
         return
     site = site_path()
     if site is not None:
         # The JSON of plone.restapi can have the modification date of results.
-        labels.update(
-            labels_of_search(query, site, unrestricted, is_api_request(getRequest()))
+        shown.update(
+            shown_by_search(query, site, unrestricted, is_api_request(getRequest()))
         )
 
 
-def record_object(path):
+def record_object(path, portal_type=None, unrestricted=False):
     """The page shows more of this item than the catalog knows."""
-    labels = recorder()
-    if labels is not None:
-        labels.add(object_label(path, UNRESTRICTED))
+    shown = recorder()
+    if shown is not None:
+        # A visitor only gets the items that everybody may see.
+        level = ALL if unrestricted else EDITED
+        kinds = _kinds(portal_type) or [ANY]
+        shown.update(Shows(ITEM, path, level, kind) for kind in kinds)
 
 
 def labels_of_page(request, context):
-    """All labels of a page, sorted, or None when labels are not enabled."""
-    labels = recorder(request)
+    """The labels of a page, sorted, or None when labels are not enabled."""
+    shown = recorder(request)
     site = site_path()
-    if labels is None or site is None:
+    if shown is None or site is None:
         return None
-    labels = set(labels)
-    labels.add(site_label(site))
-    path = getattr(aq_base(context), "getPhysicalPath", None)
-    if path is not None:
+    shown = find_uids(shown, site)
+    if getattr(aq_base(context), "getPhysicalPath", None) is not None:
         path = "/".join(context.getPhysicalPath())
-        labels.add(object_label(path, UNRESTRICTED))
-        # The title and the state of the folders above it, for instance in the
-        # breadcrumbs.
-        for base in ancestors(path, site):
-            labels.add(object_label(base, TITLE))
-    if len(labels) > MAX_HEADER_LABELS:
-        return sorted([site_label(site), overflow_label(site)])
+        kinds = _kinds(getattr(aq_base(context), "portal_type", None)) or [ANY]
+        shown = shown | {Shows(ITEM, path, ALL, kind) for kind in kinds}
+    # The front page has the label of the site.
+    shown = {item for item in shown if (item.scope, item.path) != (ITEM, site)}
+    labels = {site_label(site)}
+    menus = {item for item in shown if item.scope == MENU}
+    shown -= menus
+    if menus:
+        # The deepest one: that covers the others with the same start.
+        first = max(menus, key=lambda menu: (int(menu.what), menu.path))
+        labels.add(first.label(site))
+        # A part of the site with a menu of its own.
+        others = {menu.path for menu in menus} - {first.path}
+        shown.update(Shows(BELOW, path, VISIBLE) for path in others)
+    shown = fit(shown, MAX_PAGE_LABELS - len(labels), site)
+    labels.update(item.label(site) for item in shown)
     return sorted(labels)
 
 
 def labels_of_missing_page(request):
-    """The labels of a 404: for the address, and for each folder in it."""
+    """The labels of a 404: the first things in the address that do not exist."""
     if recorder(request) is None:
         return None
     site = site_path()
-    if site is None:
+    catalog = queryUtility(ICatalogTool)
+    if site is None or catalog is None:
         return None
     try:
         # Not the objects that were found: those can be acquired.
@@ -482,9 +622,9 @@ def labels_of_missing_page(request):
     path = path.replace("/++api++", "", 1).rstrip("/")
     if not path.startswith(site + "/"):
         return None
-    paths = [path, *ancestors(path, site)][:-1]
-    # The highest ones, for an address that somebody made very long.
-    return sorted(missing_label(path) for path in paths[-MAX_HEADER_LABELS:])
+    paths = [path, *ancestors(path, site)][-2::-1]
+    missing = [path for path in paths if catalog._catalog.uids.get(path) is None]
+    return sorted(missing_label(path) for path in missing[:MAX_PAGE_LABELS])
 
 
 #
@@ -547,7 +687,7 @@ def expire(labels):
         pending = Pending(tuple(settings.cachingProxies))
         current.set_data(Pending.key, pending)
         current.addAfterCommitHook(pending.send)
-    pending.labels.update(labels)
+    pending.labels.update(labels, (ANY_CHANGE,))
 
 
 def pending_labels():
@@ -567,22 +707,19 @@ def expire_change(path, before, after):
     site = site_path()
     if site is None:
         return
-    portal_types = {before.portal_type, after.portal_type} - {None}
-    registry = queryUtility(IRegistry)
-    show_modified = registry is not None and registry.get(
-        "plone.allow_anon_views_about", False
+    levels, changed = compare(
+        before, after, bool(_setting("plone.allow_anon_views_about"))
     )
-    flavors = compare(before, after, show_modified)
-    labels = set()
-    for uid in {before.uid, after.uid} - {None} or {None}:
-        labels |= labels_of_change(
-            path,
-            site,
-            uid,
-            portal_types,
-            before.interfaces | after.interfaces,
-            flavors,
-        )
+    types = _kinds(before.portal_type, after.portal_type)
+    labels = labels_of_item(path, site, types, levels)
+    if VISIBLE in levels:
+        for interface in before.interfaces | after.interfaces:
+            labels.add(Shows(BELOW, site, VISIBLE, interface).label(site))
+        if types & menu_types() and (before.in_navigation or after.in_navigation):
+            labels |= labels_of_menu(path, site)
+    if changed and before.exists and after.exists:
+        # The title and the state are in the breadcrumbs of the pages below it.
+        labels |= labels_below(path, site)
     if not before.exists:
         labels.add(missing_label(path))
     expire(labels)
@@ -594,33 +731,27 @@ def expire_order(path):
     if site is None:
         return
     labels = set()
-    for distance, base in enumerate([path, *ancestors(path, site)], start=1):
-        # The items that moved are one level below the folder.  Their types
-        # are not known, so searches for a type have no label for the order.
-        labels.add(search_label(base, ANY, ANY, POSITION))
-        if distance <= MAX_DEPTH:
-            labels.add(search_label(base, distance, ANY, POSITION))
+    for level in LEVELS:
+        labels.add(Shows(CHILDREN, path, level).label(site))
+        for base in (path, *ancestors(path, site)):
+            labels.add(Shows(BELOW, base, level).label(site))
+    # The items that moved are one level below the folder.
+    labels |= labels_of_menu(f"{path}/*", site)
     expire(labels)
 
 
-def expire_object(path):
+def expire_object(path, portal_type=None):
     """The page at ``path`` changed, and not what others show of it."""
     site = site_path()
     if site is not None:
-        expire({object_label(path, UNRESTRICTED), overflow_label(site)})
+        expire(labels_of_item(path, site, _kinds(portal_type), levels=(EDITED, ALL)))
 
 
 def expire_below(path):
     """Something changed that is on the page at ``path`` and all below it."""
     site = site_path()
     if site is not None:
-        expire(
-            {
-                object_label(path, UNRESTRICTED),
-                object_label(path, TITLE),
-                overflow_label(site),
-            }
-        )
+        expire(labels_of_item(path, site, levels=(ALL,)) | labels_below(path, site))
 
 
 def expire_site():

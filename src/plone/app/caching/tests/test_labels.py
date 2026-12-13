@@ -2,6 +2,7 @@ from DateTime import DateTime
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from plone.app.caching import dependencies
+from plone.app.caching.dependencies import Shows
 from plone.app.caching.interfaces import IPloneCacheSettings
 from plone.app.caching.testing import PLONE_APP_CACHING_FUNCTIONAL_TESTING
 from plone.app.caching.tests.test_utils import test_image
@@ -28,6 +29,7 @@ from plone.portlets.interfaces import IPortletManager
 from plone.registry.interfaces import IRegistry
 from plone.testing.zope import Browser
 from Products.Five import BrowserView
+from random import Random
 from unittest import mock
 from urllib.error import HTTPError
 from z3c.caching.registry import register as register_ruleset
@@ -163,10 +165,13 @@ class LabelsTestCase(unittest.TestCase):
         html = {path: self.html(path) for path in self.pages}
         for path, labels in pages.items():
             self.assertTrue(labels, f"{path} has no labels")
+            self.assertLessEqual(len(labels), 5, f"{path} has too many labels")
         self.purger.reset()
         change()
         transaction.commit()
         sent = self.expired()
+        # For Volto.
+        self.assertTrue(not sent or "any" in sent)
         result = {path for path, labels in pages.items() if labels & sent}
         different = {path for path in self.pages if self.html(path) != html[path]}
         self.assertEqual(different - result, set(), "stale pages")
@@ -666,6 +671,221 @@ pending = dependencies.Pending((sys.argv[1],))
 pending.labels.add("label")
 pending.send(True)
 """
+
+
+class TestManyItems(LabelsTestCase):
+    """A listing that loads each item: not a label for each of them."""
+
+    pages = ("", "/many", "/news", "/about/page", "/elsewhere")
+
+    def setUp(self):
+        super().setUp()
+        self.many = self.add(self.portal, "Folder", "many", "Many")
+        for number in range(60):
+            self.add(self.many, "Document", f"page-{number}", f"Page {number}")
+        # Shows the same items, from another place.
+        self.elsewhere = self.add(self.portal, "Collection", "elsewhere", "Elsewhere")
+        self.elsewhere.query = [
+            {
+                "i": "portal_type",
+                "o": "plone.app.querystring.operation.selection.any",
+                "v": ["Document"],
+            }
+        ]
+        for item in (self.many, self.elsewhere):
+            item.item_count = item.limit = 1000
+        self.many.setLayout("full_view")
+        self.elsewhere.setLayout("full_view")
+        transaction.commit()
+
+    def test_number_of_labels(self):
+        for path in ("/many", "/elsewhere"):
+            with self.subTest(path=path):
+                self.assertIn("Page 1", self.main_html(path))
+                self.assertLessEqual(len(self.labels(path)), 5)
+
+    def test_text_of_an_item(self):
+        self.assertExpires(
+            lambda: self.edit(self.many["page-3"], text=RichTextValue("<p>New</p>")),
+            expired=["/many", "/elsewhere"],
+            kept=["", "/news", "/about/page"],
+        )
+
+    def test_delete_an_item(self):
+        self.assertExpires(
+            lambda: self.many.manage_delObjects(["page-3"]),
+            expired=["/many", "/elsewhere"],
+            kept=["/news"],
+        )
+
+    def test_view_of_an_item(self):
+        """That does not change the catalog."""
+        self.assertExpires(
+            lambda: self.many["page-3"].setLayout("document_view"),
+            expired=["/many", "/elsewhere"],
+            kept=["", "/news", "/about/page"],
+        )
+
+
+class TestMenu(LabelsTestCase):
+    """One label for all content types in the menu, not one for each."""
+
+    def setUp(self):
+        super().setUp()
+        self.registry["plone.navigation_depth"] = 3
+        transaction.commit()
+
+    def test_changes(self):
+        self.assertExpires(
+            lambda: self.edit(self.leaf, title="Changed"), expired=self.pages
+        )
+
+    def test_menu_with_fewer_levels(self):
+        """That is for the page to decide, as in Volto."""
+        query = {"path": {"query": "/plone", "depth": 1}, "exclude_from_nav": False}
+        query["portal_type"] = self.registry["plone.displayed_types"]
+        (menu,) = dependencies.shown_by_search(query, "/plone")
+        label = menu.label("/plone")
+        self.assertIn(label, dependencies.labels_of_menu("/plone/news", "/plone"))
+        self.assertNotIn(
+            label, dependencies.labels_of_menu("/plone/news/item", "/plone")
+        )
+
+    def test_type_that_is_not_in_the_menu(self):
+        file = self.add(self.deep, "File", "file", "File", publish=False)
+        transaction.commit()
+        self.assertExpires(
+            lambda: self.edit(file, title="Changed"),
+            expired=["/about/deep"],
+            kept=["", "/news/item", "/about/page"],
+        )
+
+    def test_types_in_the_menu(self):
+        types = self.registry["plone.displayed_types"]
+        self.assertExpires(
+            lambda: self.registry.__setitem__(
+                "plone.displayed_types", tuple(t for t in types if t != "News Item")
+            ),
+            expired=self.pages,
+        )
+
+
+class TestFit(unittest.TestCase):
+    """Merge what a page shows until it fits."""
+
+    def fit(self, size, *shown):
+        return dependencies.fit(shown, size, "/plone")
+
+    def test_fits(self):
+        shown = {Shows("item", "/plone/a"), Shows("below", "/plone/b", 0, "Event")}
+        self.assertEqual(self.fit(2, *shown), shown)
+
+    def test_covered(self):
+        self.assertEqual(
+            self.fit(
+                5,
+                Shows("below", "/plone", 2, "Event"),
+                Shows("below", "/plone/a", 0, "Event"),
+                Shows("item", "/plone/b/event", 2, "Event"),
+                # More of it than the first one.
+                Shows("item", "/plone/b/page", 2, "Document"),
+            ),
+            {
+                Shows("below", "/plone", 2, "Event"),
+                Shows("item", "/plone/b/page", 2, "Document"),
+            },
+        )
+
+    def test_same_item_twice(self):
+        """With and without its content type: one of them stays."""
+        result = self.fit(
+            3,
+            Shows("item", "/plone/home"),
+            Shows("item", "/plone/home", 2, "Document"),
+            Shows("children", "/plone/home", 0),
+        )
+        self.assertIn(Shows("children", "/plone/home", 0), result)
+        self.assertEqual([item.level for item in result if item.scope == "item"], [2])
+
+    def test_items_in_a_folder(self):
+        items = [Shows("item", f"/plone/news/{number}") for number in range(300)]
+        events = Shows("below", "/plone", 0, "Event")
+        self.assertEqual(
+            self.fit(2, events, *items), {events, Shows("children", "/plone/news")}
+        )
+
+    def test_closest_first(self):
+        self.assertEqual(
+            self.fit(
+                2,
+                Shows("item", "/plone/a/b/c"),
+                Shows("children", "/plone/a", 0),
+                Shows("below", "/plone/z", 1, "Event"),
+            ),
+            {Shows("below", "/plone/a"), Shows("below", "/plone/z", 1, "Event")},
+        )
+
+    def test_everywhere(self):
+        items = [Shows("item", f"/plone/{number}/x") for number in range(300)]
+        self.assertEqual(self.fit(3, *items), {Shows("below", "/plone")})
+
+
+class TestNothingIsMissed(unittest.TestCase):
+    """Whatever is merged: a change has a label of each page that shows it."""
+
+    types = ("Document", "Event", "Folder")
+
+    def portal_type(self, path):
+        return self.types[sum(map(ord, path)) % len(self.types)]
+
+    def random_path(self, random):
+        names = random.choices("abc", k=random.randint(0, 4))
+        return "/".join(["/plone", *names])
+
+    def random_shown(self, random):
+        path = self.random_path(random)
+        level = random.choice(dependencies.LEVELS)
+        scope = random.choice(("item", "children", "below"))
+        what = "*"
+        if scope == "item":
+            what = random.choice(("*", self.portal_type(path)))
+        elif scope == "below":
+            what = random.choice(("*", *self.types))
+        return Shows(scope, path, level, what)
+
+    def is_shown(self, item, path):
+        if item.scope == "item":
+            return path == item.path
+        if item.scope == "children":
+            return item.path in (path, path.rpartition("/")[0])
+        return (path + "/").startswith(item.path + "/") and (
+            item.what in ("*", self.portal_type(path))
+        )
+
+    def test_random_pages(self):
+        random = Random(9875)
+        checked = 0
+        for _ in range(3000):
+            shown = {self.random_shown(random) for _ in range(random.randint(1, 12))}
+            size = random.randint(1, 4)
+            merged = dependencies.fit(shown, size, "/plone")
+            self.assertLessEqual(len(merged), size)
+            labels = {item.label("/plone") for item in merged}
+            for _ in range(10):
+                path = self.random_path(random)
+                for item in shown:
+                    if not self.is_shown(item, path):
+                        continue
+                    # The smallest change that this page shows.
+                    sent = dependencies.labels_of_item(
+                        path,
+                        "/plone",
+                        {self.portal_type(path)},
+                        dependencies.LEVELS[item.level :],
+                    )
+                    self.assertTrue(labels & sent, (path, item, merged))
+                    checked += 1
+        self.assertGreater(checked, 10000)
 
 
 class TestOutsideASite(unittest.TestCase):
