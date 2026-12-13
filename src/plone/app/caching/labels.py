@@ -13,6 +13,7 @@ from plone.transformchain.interfaces import ITransform
 from Products.CMFCore.indexing import processQueue
 from Products.CMFCore.interfaces import ICatalogTool
 from Products.CMFCore.interfaces import IFolderish
+from Products.CMFCore.interfaces import ISiteRoot
 from Products.ZCatalog.ZCatalog import ZCatalog
 from zope.component import adapter
 from zope.component import queryUtility
@@ -21,12 +22,18 @@ from zope.container.interfaces import IContainerModifiedEvent
 from zope.interface import implementer
 from zope.interface import Interface
 from zope.interface import noLongerProvides
+from zope.lifecycleevent.interfaces import IObjectMovedEvent
 from ZPublisher.interfaces import IPubBeforeCommit
 
 import re
 
 SMAXAGE = re.compile(r"(s-maxage=)(\d+)")
 
+
+# Volto and its add-ons call services such as ``@site`` on the home page, for
+# every page.  They show settings, or the results of a search, but not the home
+# page: otherwise each edit of it would expire all pages.  These do show it.
+SERVICES_WITH_CONTENT = ("@comments", "@inherit")
 
 # When one of these passes, a page can change without a change in the catalog:
 # publication, expiration, and the begin and end of an event.
@@ -112,7 +119,16 @@ class Labels:
             return
         if getSecurityManager().getUser().getId() is not None:
             return
-        labels = dependencies.labels_of_page(self.request, getContext(self.published))
+        context = getContext(self.published)
+        # The name of a service of plone.rest is "GET_application_json_@site".
+        service = (getattr(self.published, "__name__", None) or "").partition("@")[2]
+        if (
+            service
+            and f"@{service}" not in SERVICES_WITH_CONTENT
+            and ISiteRoot.providedBy(context)
+        ):
+            context = None
+        labels = dependencies.labels_of_page(self.request, context)
         if labels is None:
             return
         response.setHeader(dependencies.HEADER, dependencies.format_groups(labels))
@@ -170,6 +186,19 @@ def set_invalidation_header(event):
         request.response.setHeader(
             dependencies.INVALIDATION_HEADER, dependencies.format_groups(labels)
         )
+
+
+@adapter(IObjectMovedEvent)
+def parent_changed(event):
+    """Added, removed, moved or renamed: the catalog tells about that.
+
+    After it Plone sends the same event for the folder as for another order.
+    """
+    if not dependencies.is_enabled():
+        return
+    for folder in (event.oldParent, event.newParent):
+        if IFolderish.providedBy(folder):
+            dependencies.added_or_removed("/".join(folder.getPhysicalPath()))
 
 
 @adapter(IContainerModifiedEvent)

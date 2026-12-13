@@ -1,5 +1,6 @@
 """The labels on the JSON that Volto gets."""
 
+from plone.app.caching import dependencies
 from plone.app.caching.testing import PLONE_APP_CACHING_FIXTURE
 from plone.app.caching.tests import test_labels
 from plone.app.caching.tests.test_utils import test_image
@@ -113,6 +114,36 @@ class TestLabelsRestAPI(test_labels.LabelsTestCase):
             expired=["/news/item"],
             kept=["/about/page", "/@navigation"],
         )
+
+    def test_home_page_in_the_response(self):
+        """Its title is on the page in Volto, the teasers on it are not."""
+        fti = self.portal.portal_types["Plone Site"]
+        fti.behaviors = (*fti.behaviors, "volto.blocks")
+        teaser = {"@type": "teaser", "href": [{"@id": f"resolveuid/{self.leaf.UID()}"}]}
+        self.portal.blocks = {"teaser": teaser}
+        self.portal.blocks_layout = {"items": ["teaser"]}
+        transaction.commit()
+        page = "/about/page?expand=navroot"
+        self.assertIn("about/deep/leaf", str(self.get(page).contents))
+        self.pages = (page, "")
+        # The response does change, but not what Volto shows of it.
+        labels = {path: self.labels(path) for path in self.pages}
+        self.purger.reset()
+        self.edit(self.leaf, text=RichTextValue("<p>New</p>"))
+        transaction.commit()
+        self.assertFalse(labels[page] & self.expired())
+        self.assertTrue(labels[""] & self.expired())
+        self.assertExpires(
+            lambda: self.edit(self.portal, title="Changed"), expired=[page]
+        )
+        # What Volto and add-ons request on the home page, for every page.
+        site = dependencies.label("a", "/plone")
+        self.assertEqual(self.labels("/@site"), {site})
+        self.assertEqual(
+            self.labels("/@search?portal_type=Event"),
+            {site, dependencies.label("b", "/plone", "Event")},
+        )
+        self.assertIn(dependencies.label("i", "/plone"), self.labels("/@comments"))
 
     def test_listing_block(self):
         """The homepage is a page with a listing block with the latest news."""

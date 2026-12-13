@@ -59,6 +59,7 @@
       name="plone.app.caching.labels"
       />
   <subscriber handler=".labels.set_invalidation_header" />
+  <subscriber handler=".labels.parent_changed" />
   <subscriber handler=".labels.order_changed" />
   <subscriber handler=".labels.setting_added" />
   <subscriber handler=".labels.setting_modified" />

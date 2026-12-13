@@ -276,6 +276,7 @@ class TestLabelsVarnishRestAPI(ThroughVarnish, test_labels_restapi.TestLabelsRes
 
     # About the headers of Plone.
     test_cached = None
+    test_home_page_in_the_response = None
 
     def get(self, path):
         response = self.visit(path)

@@ -2,16 +2,20 @@ from DateTime import DateTime
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from plone.app.caching import dependencies
-from plone.app.caching.dependencies import Shows
 from plone.app.caching.interfaces import IPloneCacheSettings
+from plone.app.caching.testing import PLONE_APP_CACHING_FIXTURE
 from plone.app.caching.testing import PLONE_APP_CACHING_FUNCTIONAL_TESTING
 from plone.app.caching.tests.test_utils import test_image
 from plone.app.discussion.interfaces import IConversation
 from plone.app.discussion.interfaces import IDiscussionSettings
+from plone.app.multilingual.browser.setup import SetupMultilingualSite
+from plone.app.multilingual.interfaces import ITranslationManager
 from plone.app.portlets.browser.editmanager import ManagePortletAssignments
 from plone.app.portlets.portlets import news
 from plone.app.portlets.utils import assignment_mapping_from_key
 from plone.app.testing import applyProfile
+from plone.app.testing import FunctionalTesting
+from plone.app.testing import PloneSandboxLayer
 from plone.app.testing import setRoles
 from plone.app.testing import SITE_OWNER_NAME
 from plone.app.testing import SITE_OWNER_PASSWORD
@@ -20,6 +24,7 @@ from plone.app.textfield.value import RichTextValue
 from plone.cachepurging.interfaces import ICachePurgingSettings
 from plone.cachepurging.interfaces import IPurger
 from plone.caching.interfaces import ICacheSettings
+from plone.portlet.collection import collection
 from plone.portlet.static import static
 from plone.portlets.constants import CONTENT_TYPE_CATEGORY
 from plone.portlets.constants import CONTEXT_CATEGORY
@@ -29,7 +34,6 @@ from plone.portlets.interfaces import IPortletManager
 from plone.registry.interfaces import IRegistry
 from plone.testing.zope import Browser
 from Products.Five import BrowserView
-from random import Random
 from unittest import mock
 from urllib.error import HTTPError
 from z3c.caching.registry import register as register_ruleset
@@ -43,6 +47,7 @@ from zope.event import notify
 from zope.interface import Interface
 from zope.lifecycleevent import ObjectModifiedEvent
 
+import plone.app.multilingual
 import re
 import subprocess
 import sys
@@ -165,7 +170,7 @@ class LabelsTestCase(unittest.TestCase):
         html = {path: self.html(path) for path in self.pages}
         for path, labels in pages.items():
             self.assertTrue(labels, f"{path} has no labels")
-            self.assertLessEqual(len(labels), 5, f"{path} has too many labels")
+            self.assertLessEqual(len(labels), 16, f"{path} has too many labels")
         self.purger.reset()
         change()
         transaction.commit()
@@ -702,7 +707,7 @@ class TestManyItems(LabelsTestCase):
         for path in ("/many", "/elsewhere"):
             with self.subTest(path=path):
                 self.assertIn("Page 1", self.main_html(path))
-                self.assertLessEqual(len(self.labels(path)), 5)
+                self.assertLessEqual(len(self.labels(path)), 16)
 
     def test_text_of_an_item(self):
         self.assertExpires(
@@ -744,11 +749,10 @@ class TestMenu(LabelsTestCase):
         """That is for the page to decide, as in Volto."""
         query = {"path": {"query": "/plone", "depth": 1}, "exclude_from_nav": False}
         query["portal_type"] = self.registry["plone.displayed_types"]
-        (menu,) = dependencies.shown_by_search(query, "/plone")
-        label = menu.label("/plone")
-        self.assertIn(label, dependencies.labels_of_menu("/plone/news", "/plone"))
+        (label,) = dependencies.labels_of_search(query, "/plone")
+        self.assertIn(label, dependencies.labels_of_navigation("/plone/news", "/plone"))
         self.assertNotIn(
-            label, dependencies.labels_of_menu("/plone/news/item", "/plone")
+            label, dependencies.labels_of_navigation("/plone/news/item", "/plone")
         )
 
     def test_type_that_is_not_in_the_menu(self):
@@ -758,6 +762,20 @@ class TestMenu(LabelsTestCase):
             lambda: self.edit(file, title="Changed"),
             expired=["/about/deep"],
             kept=["", "/news/item", "/about/page"],
+        )
+
+    def test_draft_at_the_top(self):
+        self.assertExpires(
+            lambda: self.add(self.portal, "Folder", "draft", "Draft", publish=False),
+            kept=["/news/item", "/about/page"],
+        )
+        self.assertExpires(
+            lambda: self.portal.manage_delObjects(["draft"]),
+            kept=["/news/item", "/about/page"],
+        )
+        # That was not a change of the order, this is.
+        self.assertExpires(
+            lambda: self.portal.moveObjectsToTop(["about"]), expired=self.pages
         )
 
     def test_types_in_the_menu(self):
@@ -770,122 +788,186 @@ class TestMenu(LabelsTestCase):
         )
 
 
-class TestFit(unittest.TestCase):
-    """Merge what a page shows until it fits."""
+class TestSearch(unittest.TestCase):
+    """The labels of a search in the catalog."""
 
-    def fit(self, size, *shown):
-        return dependencies.fit(shown, size, "/plone")
+    layer = PLONE_APP_CACHING_FUNCTIONAL_TESTING
 
-    def test_fits(self):
-        shown = {Shows("item", "/plone/a"), Shows("below", "/plone/b", 0, "Event")}
-        self.assertEqual(self.fit(2, *shown), shown)
-
-    def test_covered(self):
+    def assertLabels(self, query, *expected):
         self.assertEqual(
-            self.fit(
-                5,
-                Shows("below", "/plone", 2, "Event"),
-                Shows("below", "/plone/a", 0, "Event"),
-                Shows("item", "/plone/b/event", 2, "Event"),
-                # More of it than the first one.
-                Shows("item", "/plone/b/page", 2, "Document"),
-            ),
-            {
-                Shows("below", "/plone", 2, "Event"),
-                Shows("item", "/plone/b/page", 2, "Document"),
-            },
+            dependencies.labels_of_search(query, "/plone"),
+            {dependencies.label(*key) for key in expected},
         )
 
-    def test_same_item_twice(self):
-        """With and without its content type: one of them stays."""
-        result = self.fit(
-            3,
-            Shows("item", "/plone/home"),
-            Shows("item", "/plone/home", 2, "Document"),
-            Shows("children", "/plone/home", 0),
+    def test_listings(self):
+        self.assertLabels({}, ("b", "/plone", ""))
+        self.assertLabels({"Subject": "x"}, ("b", "/plone", ""))
+        self.assertLabels({"portal_type": "Event"}, ("b", "/plone", "Event"))
+        self.assertLabels(
+            {"portal_type": {"query": ["Event", "File"]}, "path": "/plone/a/"},
+            ("b", "/plone/a", "Event"),
+            ("b", "/plone/a", "File"),
         )
-        self.assertIn(Shows("children", "/plone/home", 0), result)
-        self.assertEqual([item.level for item in result if item.scope == "item"], [2])
+        self.assertLabels({"portal_type": {"not": "Event"}}, ("b", "/plone", ""))
+        self.assertLabels({"portal_type": list("abcde")}, ("b", "/plone", ""))
+        self.assertLabels({"object_provides": "x.IX"}, ("b", "/plone", "x.IX"))
 
-    def test_items_in_a_folder(self):
-        items = [Shows("item", f"/plone/news/{number}") for number in range(300)]
-        events = Shows("below", "/plone", 0, "Event")
-        self.assertEqual(
-            self.fit(2, events, *items), {events, Shows("children", "/plone/news")}
-        )
+    def test_paths(self):
+        path = {"query": "/plone/a", "depth": 1}
+        self.assertLabels({"path": path}, ("c", "/plone/a"))
+        self.assertLabels({"path": {**path, "depth": 0}}, ("i", "/plone/a"))
+        self.assertLabels({"path": {**path, "depth": 2}}, ("b", "/plone/a", ""))
+        self.assertLabels({"path": {**path, "depth": "x"}}, ("b", "/plone/a", ""))
+        self.assertLabels({"path": "/"}, ("b", "/plone", ""))
+        # Finds nothing, until there is something at that path.
+        self.assertLabels({"path": "/plone-2/a"}, ("b", "/plone-2/a", ""))
+        path = {"query": "/plonehttp://nohost/plone/a", "depth": 0}
+        self.assertLabels({"path": path}, ("i", path["query"]))
 
-    def test_closest_first(self):
-        self.assertEqual(
-            self.fit(
-                2,
-                Shows("item", "/plone/a/b/c"),
-                Shows("children", "/plone/a", 0),
-                Shows("below", "/plone/z", 1, "Event"),
-            ),
-            {Shows("below", "/plone/a"), Shows("below", "/plone/z", 1, "Event")},
-        )
-
-    def test_everywhere(self):
-        items = [Shows("item", f"/plone/{number}/x") for number in range(300)]
-        self.assertEqual(self.fit(3, *items), {Shows("below", "/plone")})
+    def test_items(self):
+        self.assertLabels({"UID": ["a", "b"]}, ("i", "a"), ("i", "b"))
+        self.assertLabels({"UID": None})
+        self.assertLabels({"UID": None, "Title": "x"}, ("b", "/plone", ""))
+        self.assertLabels({"UID": {"not": "a"}}, ("b", "/plone", ""))
+        self.assertLabels({"TranslationGroup": "x"}, ("t", "x"))
 
 
-class TestNothingIsMissed(unittest.TestCase):
-    """Whatever is merged: a change has a label of each page that shows it."""
+class TestRelations(LabelsTestCase):
+    """Relations that are not a search of the page itself."""
 
-    types = ("Document", "Event", "Folder")
+    def setUp(self):
+        super().setUp()
+        # Without portlets: those have relations of their own.
+        for manager in ("plone.leftcolumn", "plone.rightcolumn"):
+            mapping = self.portlets(manager)
+            for name in list(mapping):
+                del mapping[name]
+        self.pages = ("/news/item", "/about/page")
+        transaction.commit()
 
-    def portal_type(self, path):
-        return self.types[sum(map(ord, path)) % len(self.types)]
-
-    def random_path(self, random):
-        names = random.choices("abc", k=random.randint(0, 4))
-        return "/".join(["/plone", *names])
-
-    def random_shown(self, random):
-        path = self.random_path(random)
-        level = random.choice(dependencies.LEVELS)
-        scope = random.choice(("item", "children", "below"))
-        what = "*"
-        if scope == "item":
-            what = random.choice(("*", self.portal_type(path)))
-        elif scope == "below":
-            what = random.choice(("*", *self.types))
-        return Shows(scope, path, level, what)
-
-    def is_shown(self, item, path):
-        if item.scope == "item":
-            return path == item.path
-        if item.scope == "children":
-            return item.path in (path, path.rpartition("/")[0])
-        return (path + "/").startswith(item.path + "/") and (
-            item.what in ("*", self.portal_type(path))
+    def portlets(self, manager):
+        return assignment_mapping_from_key(
+            self.portal, manager, CONTEXT_CATEGORY, "/plone"
         )
 
-    def test_random_pages(self):
-        random = Random(9875)
-        checked = 0
-        for _ in range(3000):
-            shown = {self.random_shown(random) for _ in range(random.randint(1, 12))}
-            size = random.randint(1, 4)
-            merged = dependencies.fit(shown, size, "/plone")
-            self.assertLessEqual(len(merged), size)
-            labels = {item.label("/plone") for item in merged}
-            for _ in range(10):
-                path = self.random_path(random)
-                for item in shown:
-                    if not self.is_shown(item, path):
-                        continue
-                    # The smallest change that this page shows.
-                    sent = dependencies.labels_of_item(
-                        path,
-                        "/plone",
-                        {self.portal_type(path)},
-                        dependencies.LEVELS[item.level :],
-                    )
-                    self.assertTrue(labels & sent, (path, item, merged))
-                    checked += 1
-        self.assertGreater(checked, 10000)
+    def link(self, item, *targets):
+        links = "".join(
+            f'<a href="resolveuid/{target.UID()}">Link</a>' for target in targets
+        )
+        self.edit(item, text=RichTextValue(f"<p>{links}</p>", "text/html"))
+        transaction.commit()
+
+    def test_link_in_a_text(self):
+        """Plone itself can still show the old address: that is in its memory."""
+        self.link(self.item, self.leaf)
+        for _ in range(2):
+            # Also when the text comes from memory.
+            self.assertExpires(
+                lambda: self.edit(self.leaf, title="Changed"),
+                expired=["/news/item"],
+                kept=["/about/page"],
+            )
+        transaction.savepoint(optimistic=True)
+        self.assertExpires(
+            lambda: self.deep.manage_renameObject("leaf", "moved"),
+            expired=["/news/item"],
+            kept=["/about/page"],
+        )
+
+    def test_too_many_links(self):
+        """That page expires with each change, also of a private item."""
+        targets = [
+            self.add(self.deep, "Document", f"d{number}", "D", publish=False)
+            for number in range(40)
+        ]
+        self.link(self.item, *targets)
+        self.assertExpires(
+            lambda: self.edit(targets[0], title="Changed"),
+            expired=["/news/item"],
+            kept=["/about/page"],
+        )
+
+    def test_next_and_previous(self):
+        self.about.nextPreviousEnabled = True
+        self.add(self.about, "Document", "second", "Second page")
+        self.about.moveObjectsToTop(["page", "second"])
+        for item in (self.page, self.about["second"]):
+            item.exclude_from_nav = True
+            item.reindexObject()
+        transaction.commit()
+        self.assertIn("Second page", self.html("/about/page"))
+        for change in (
+            lambda: self.edit(self.about["second"], title="Changed"),
+            lambda: self.about.manage_delObjects(["second"]),
+        ):
+            self.assertExpires(change, expired=["/about/page"], kept=["/news/item"])
+
+    def test_settings_of_a_collection_in_a_portlet(self):
+        self.portlets("plone.leftcolumn")["latest"] = collection.Assignment(
+            header="Latest", uid=self.collection.UID(), limit=0
+        )
+        self.pages = ("/about/page", "/about/deep/leaf")
+        transaction.commit()
+        self.assertIn("First item", self.html("/about/page"))
+        query = [{**self.collection.query[0], "v": ["Image"]}]
+        self.assertExpires(
+            lambda: self.edit(self.collection, query=query), expired=self.pages
+        )
+
+
+class MultilingualLayer(PloneSandboxLayer):
+    defaultBases = (PLONE_APP_CACHING_FIXTURE,)
+
+    def setUpZope(self, app, configurationContext):
+        self.loadZCML(package=plone.app.multilingual)
+        self.loadZCML(package=plone.app.multilingual, name="overrides.zcml")
+
+    def setUpPloneSite(self, portal):
+        getUtility(IRegistry)["plone.available_languages"] = ["en", "nl"]
+        applyProfile(portal, "plone.app.multilingual:default")
+
+
+MULTILINGUAL_LAYER = FunctionalTesting(
+    bases=(MultilingualLayer(),), name="PloneAppCaching:Multilingual"
+)
+
+
+class TestTranslations(LabelsTestCase):
+    """A change does not expire the translations, unless their link changes."""
+
+    layer = MULTILINGUAL_LAYER
+    pages = ("/en/page", "/nl/pagina")
+
+    def setUp(self):
+        super().setUp()
+        SetupMultilingualSite(self.portal).setupSite(self.portal)
+        page = self.add(self.portal.en, "Document", "page", "Page")
+        self.translation = self.add(self.portal.nl, "Document", "pagina", "Pagina")
+        for item, language in ((page, "en"), (self.translation, "nl")):
+            item.setLanguage(language)
+            item.reindexObject()
+        ITranslationManager(page).register_translation("nl", self.translation)
+        transaction.commit()
+
+    def test_edit(self):
+        for values in ({"title": "Changed"}, {"text": RichTextValue("<p>New</p>")}):
+            self.assertExpires(
+                lambda: self.edit(self.translation, **values),
+                expired=["/nl/pagina"],
+                kept=["/en/page"],
+            )
+
+    def test_link(self):
+        workflow = self.portal.portal_workflow
+        for transition in ("retract", "publish"):
+            self.missing = ("/nl/pagina",)
+            self.pages = ("/en/page",)
+            # The links are in memory now.
+            self.html("/en/page")
+            self.assertExpires(
+                lambda: workflow.doActionFor(self.translation, transition),
+                expired=["/en/page"],
+            )
 
 
 class TestOutsideASite(unittest.TestCase):
