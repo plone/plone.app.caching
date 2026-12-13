@@ -213,7 +213,7 @@ Zope = [
 ]
 python-dateutil = ['dateutil']
 pytest-plone = ['pytest', 'zope.pytestlayer', 'plone.testing', 'plone.app.testing']
-ignore-packages = ['plone.app.dexterity', 'plone.app.portlets', 'plone.portlets', 'zc.relation', 'zope.dublincore', 'zope.intid']
+ignore-packages = ['plone.app.dexterity', 'plone.app.portlets', 'plone.portlets', 'plone.restapi', 'zc.relation', 'zope.dublincore', 'zope.intid']
 
 ##
 # Add extra configuration options in .meta.toml:
