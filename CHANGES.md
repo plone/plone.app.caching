@@ -9,6 +9,21 @@
 
 <!-- towncrier release notes start -->
 
+## 5.0.1 (2026-12-14)
+
+
+### Bug fixes
+
+- remove registry entries at uninstall run @1letter #163
+- Assign the `plone.content.feed` ruleset to `sitemap.xml.gz`, so that a caching proxy can store the sitemap.
+  [jladage] #164
+
+
+### Internal
+
+- Move package metadata from `setup.py` to `pyproject.toml` @plone 
+- Update configuration files @plone 
+
 ## 5.0.0 (2026-05-14)
 
 

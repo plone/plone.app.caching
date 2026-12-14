@@ -10,7 +10,7 @@ requires = ["setuptools>=68.2,<83", "wheel"]
 
 [project]
 name = "plone.app.caching"
-version = "5.0.1.dev0"
+version = "5.0.1"
 description = "Plone UI and default rules for plone.caching/z3c.caching"
 classifiers = [
     "Development Status :: 5 - Production/Stable",
