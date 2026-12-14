@@ -252,7 +252,8 @@ class TestLabelsVarnish(ThroughVarnish, test_labels.TestLabels):
         self.assertEqual(self.visit("/about/latest").headers["X-Cache"], "HIT")
         response = requests.delete(
             self.varnish + "/news/item",
-            headers=self.headers,
+            # plone-varnish blocks a DELETE that does not ask for JSON, as WebDAV.
+            headers={**self.headers, "Accept": "application/json"},
             auth=(SITE_OWNER_NAME, SITE_OWNER_PASSWORD),
         )
         self.assertLess(response.status_code, 300, response.text)

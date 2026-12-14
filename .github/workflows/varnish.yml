@@ -10,7 +10,7 @@ on:
 env:
   # A commit of https://github.com/zestsoftware/plone-varnish
   # Use a release of the image when there is one with plone/cache-groups.vcl.
-  PLONE_VARNISH_COMMIT: 70b84c961cb30df4ad9fe5bb0892a7c7a70aeaa3
+  PLONE_VARNISH_COMMIT: 3e1ee77aa9b7314b4cb256b819d9087671d64dbb
 
 jobs:
   varnish:
