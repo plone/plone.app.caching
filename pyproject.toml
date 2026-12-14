@@ -45,6 +45,7 @@ dependencies = [
     "Zope",
     "python-dateutil",
     "plone.app.registry",
+    "plone.app.uuid",
     "plone.base",
     "plone.caching",
     "plone.dexterity",
@@ -69,10 +70,19 @@ target = "plone"
 test = [
     "persistent",
     "plone.app.contenttypes[test]",
+    "plone.app.discussion",
+    "plone.app.multilingual",
+    "plone.app.portlets",
     "plone.app.testing",
     "plone.app.textfield",
     "plone.behavior",
+    "plone.portlet.collection",
+    "plone.portlet.static",
+    "plone.portlets",
+    "plone.rest",
+    "plone.restapi",
     "plone.testing",
+    "requests",
     "transaction",
 ]
 
@@ -203,7 +213,7 @@ Zope = [
 ]
 python-dateutil = ['dateutil']
 pytest-plone = ['pytest', 'zope.pytestlayer', 'plone.testing', 'plone.app.testing']
-ignore-packages = ['zope.dublincore']
+ignore-packages = ['plone.app.dexterity', 'plone.app.portlets', 'plone.portlets', 'plone.restapi', 'zc.relation', 'zope.dublincore', 'zope.intid']
 
 ##
 # Add extra configuration options in .meta.toml:

@@ -31,6 +31,7 @@ from Products.CMFDynamicViewFTI.interfaces import IBrowserDefault
 from z3c.caching.interfaces import IPurgeEvent
 from z3c.caching.interfaces import IPurgePaths
 from zope.component import adapter
+from zope.component import getGlobalSiteManager
 from zope.component import getUtility
 from zope.component import provideAdapter
 from zope.component import provideHandler
@@ -371,6 +372,8 @@ class TestScalesPurgePaths(unittest.TestCase):
                     yield behavior
 
         provideAdapter(TestingAssignable)
+        # Otherwise no Document in a later test has its behaviors.
+        self.addCleanup(getGlobalSiteManager().unregisterAdapter, TestingAssignable)
 
         self.folder.invokeFactory("Document", "page", title="Test Page")
         self.page = self.folder["page"]

@@ -1,0 +1,1 @@
+Cache labels: tell a caching proxy what each page shows, and expire only the pages that show what changed. The labels are in the `Cache-Groups` and `Cache-Group-Invalidation` headers of RFC 9875, HTTP Cache Groups. Off by default.

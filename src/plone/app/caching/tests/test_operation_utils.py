@@ -1,6 +1,5 @@
 from io import StringIO
 from OFS.SimpleItem import SimpleItem
-from plone.app.caching.tests import TZEnvContext
 from plone.memoize.interfaces import ICacheChooser
 from plone.testing.zca import UNIT_TESTING
 from Products.CMFCore.interfaces import IContentish
@@ -21,7 +20,6 @@ from ZPublisher.HTTPResponse import HTTPResponse
 import datetime
 import dateutil.parser
 import dateutil.tz
-import time
 import unittest
 import wsgiref.handlers
 
@@ -80,7 +78,7 @@ class ResponseModificationHelpersTest(unittest.TestCase):
         now = datetime.datetime.now(dateutil.tz.tzlocal())
         response.setHeader(
             "Last-Modified",
-            wsgiref.handlers.format_date_time(time.mktime(now.timetuple())),
+            wsgiref.handlers.format_date_time(now.timestamp()),
         )
 
         doNotCache(published, request, response)
@@ -150,7 +148,7 @@ class ResponseModificationHelpersTest(unittest.TestCase):
         published = DummyPublished()
 
         now = datetime.datetime.now(dateutil.tz.tzlocal())
-        nowFormatted = wsgiref.handlers.format_date_time(time.mktime(now.timetuple()))
+        nowFormatted = wsgiref.handlers.format_date_time(now.timestamp())
 
         cacheInBrowser(published, request, response, lastModified=now)
 
@@ -175,7 +173,7 @@ class ResponseModificationHelpersTest(unittest.TestCase):
         now = datetime.datetime.now(dateutil.tz.tzlocal())
         etag = "|foo|bar|"
 
-        nowFormatted = wsgiref.handlers.format_date_time(time.mktime(now.timetuple()))
+        nowFormatted = wsgiref.handlers.format_date_time(now.timestamp())
 
         cacheInBrowser(published, request, response, etag=etag, lastModified=now)
 
@@ -227,7 +225,7 @@ class ResponseModificationHelpersTest(unittest.TestCase):
         etag = "|foo|bar|"
         vary = "Accept-Language"
 
-        nowFormatted = wsgiref.handlers.format_date_time(time.mktime(now.timetuple()))
+        nowFormatted = wsgiref.handlers.format_date_time(now.timestamp())
 
         cacheInProxy(
             published,
@@ -267,7 +265,7 @@ class ResponseModificationHelpersTest(unittest.TestCase):
 
         self.assertEqual(200, response.getStatus())
         self.assertEqual(
-            "max-age=60, proxy-revalidate, public", response.getHeader("Cache-Control")
+            "max-age=60, must-revalidate, public", response.getHeader("Cache-Control")
         )
         self.assertIsNone(response.getHeader("Last-Modified"))
         self.assertIsNone(response.getHeader("ETag", literal=1))
@@ -289,7 +287,7 @@ class ResponseModificationHelpersTest(unittest.TestCase):
         etag = "|foo|bar|"
         vary = "Accept-Language"
 
-        nowFormatted = wsgiref.handlers.format_date_time(time.mktime(now.timetuple()))
+        nowFormatted = wsgiref.handlers.format_date_time(now.timestamp())
 
         cacheInBrowserAndProxy(
             published,
@@ -303,7 +301,7 @@ class ResponseModificationHelpersTest(unittest.TestCase):
 
         self.assertEqual(200, response.getStatus())
         self.assertEqual(
-            "max-age=60, proxy-revalidate, public", response.getHeader("Cache-Control")
+            "max-age=60, must-revalidate, public", response.getHeader("Cache-Control")
         )
         self.assertEqual(nowFormatted, response.getHeader("Last-Modified"))
         self.assertEqual('"|foo|bar|"', response.getHeader("ETag", literal=1))
@@ -908,22 +906,20 @@ class MiscHelpersTest(unittest.TestCase):
     def test_formatDateTime_naive(self):
         from plone.app.caching.operations.utils import formatDateTime
 
-        # We force CET, otherwise this test fails in regions with
-        # dst enabled in November, 2010
-        with TZEnvContext("CET"):
-            dt = datetime.datetime(2010, 11, 24, 3, 4, 5, 6)
-            inGMT = formatDateTime(dt)
+        dt = datetime.datetime(2010, 11, 24, 3, 4, 5, 6)
+        inGMT = formatDateTime(dt)
 
-            # Who knows what your local timezone is :-)
-            self.assertTrue(inGMT.endswith(" GMT"))
-            self.assertIn("Nov 2010", inGMT)
+        # Who knows what your local timezone is :-)
+        self.assertTrue(inGMT.endswith(" GMT"))
+        self.assertIn("Nov 2010", inGMT)
 
-            # Can't compare offset aware and naive
-            p = dateutil.parser.parse(inGMT).astimezone(dateutil.tz.tzlocal())
-            self.assertEqual(
-                (2010, 11, 24, 3, 4, 5),
-                (p.year, p.month, p.day, p.hour, p.minute, p.second),
-            )
+        # Can't compare offset aware and naive.  Not with dateutil's tzlocal():
+        # that does not know the offset that your timezone had in 2010.
+        p = dateutil.parser.parse(inGMT).astimezone()
+        self.assertEqual(
+            (2010, 11, 24, 3, 4, 5),
+            (p.year, p.month, p.day, p.hour, p.minute, p.second),
+        )
 
     # parseDateTime()
 

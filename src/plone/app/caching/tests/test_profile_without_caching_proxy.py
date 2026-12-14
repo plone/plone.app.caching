@@ -477,7 +477,7 @@ class TestProfileWithoutCaching(unittest.TestCase):
         )
         # This should use cacheInBrowserAndProxy
         self.assertEqual(
-            "max-age=86400, proxy-revalidate, public", browser.headers["Cache-Control"]
+            "max-age=86400, must-revalidate, public", browser.headers["Cache-Control"]
         )
         # remove this when the next line works
         self.assertIsNotNone(browser.headers.get("Last-Modified"))
@@ -520,7 +520,7 @@ class TestProfileWithoutCaching(unittest.TestCase):
         )
         # This should use cacheInBrowserAndProxy
         self.assertEqual(
-            "max-age=86400, proxy-revalidate, public", browser.headers["Cache-Control"]
+            "max-age=86400, must-revalidate, public", browser.headers["Cache-Control"]
         )
         # remove this when the next line works
         self.assertIsNotNone(browser.headers.get("Last-Modified"))

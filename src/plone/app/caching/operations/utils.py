@@ -19,7 +19,6 @@ import dateutil.parser
 import dateutil.tz
 import logging
 import re
-import time
 import wsgiref.handlers
 
 PAGE_CACHE_KEY = "plone.app.caching.operations.ramcache"
@@ -103,9 +102,8 @@ def doNotCache(published, request, response):
     """Set response headers to ensure that the response is not cached by
     web browsers or caching proxies.
 
-    This is an IE-safe operation. Under certain conditions, IE chokes on
-    ``no-cache`` and ``no-store`` cache-control tokens so instead we just
-    expire immediately and disable validation.
+    Expire immediately instead of ``no-store``: with that, browsers do not keep
+    the page for the back button either.
     """
 
     if response.getHeader("Last-Modified"):
@@ -213,12 +211,9 @@ def cacheInBrowserAndProxy(
     if smaxage is not None:
         maxage = f"{maxage}, s-maxage={smaxage}"
 
-    # Substituting proxy-validate in place of must=revalidate here because of
-    # Safari bug
-    # https://bugs.webkit.org/show_bug.cgi?id=13128
     response.setHeader(
         "Cache-Control",
-        f"max-age={maxage}, proxy-revalidate, public",
+        f"max-age={maxage}, must-revalidate, public",
     )
 
 
@@ -346,7 +341,7 @@ def cacheStop(request, rulename):
     if registry is None:
         return False
 
-    ploneSettings = registry.forInterface(IPloneCacheSettings)
+    ploneSettings = registry.forInterface(IPloneCacheSettings, check=False)
     variables = ploneSettings.cacheStopRequestVariables
     return set(variables) & set(request.keys())
 
@@ -488,12 +483,7 @@ def formatDateTime(dt):
     If the datetime object is timezone-naive, it is assumed to be local time.
     """
 
-    # We have to pass local time to format_date_time()
-
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(dateutil.tz.tzlocal())
-
-    return wsgiref.handlers.format_date_time(time.mktime(dt.timetuple()))
+    return wsgiref.handlers.format_date_time(dt.timestamp())
 
 
 def parseDateTime(str):
