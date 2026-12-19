@@ -1,8 +1,8 @@
 """All scenarios again, with a real Varnish in front of Plone.
 
-Needs Docker, and the name of an image of plone-varnish::
+Needs Docker, and the name of an image of plone-varnish 2.0.0 or later::
 
-    PLONE_VARNISH_IMAGE=ghcr.io/zestsoftware/plone-varnish:1 zope-testrunner ...
+    PLONE_VARNISH_IMAGE=ghcr.io/zestsoftware/plone-varnish:2.0.0 zope-testrunner ...
 """
 
 from pathlib import Path

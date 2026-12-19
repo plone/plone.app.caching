@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
 
 env:
-  # A commit of https://github.com/zestsoftware/plone-varnish
-  # Use a release of the image when there is one with plone/cache-groups.vcl.
-  PLONE_VARNISH_COMMIT: 3e1ee77aa9b7314b4cb256b819d9087671d64dbb
+  # A release of https://github.com/zestsoftware/plone-varnish with
+  # plone/cache-groups.vcl, which came in 2.0.0.
+  PLONE_VARNISH_IMAGE: ghcr.io/zestsoftware/plone-varnish:2.0.0
 
 jobs:
   varnish:
@@ -34,8 +34,8 @@ jobs:
       uses: plone/meta/.github/actions/setup_uv@2.x
       with:
         python-version: ${{ matrix.config[0] }}
-    - name: Build the Varnish image
-      run: docker build -t plone-varnish:test "https://github.com/zestsoftware/plone-varnish.git#$PLONE_VARNISH_COMMIT"
+    - name: Pull the Varnish image
+      run: docker pull "$PLONE_VARNISH_IMAGE"
     - name: Install Plone
       run: uvx --with tox-uv tox -e "$TOX_ENV" --notest
       env:
@@ -48,5 +48,4 @@ jobs:
         ".tox/$TOX_ENV/bin/zope-testrunner" --all --test-path=src -s plone.app.caching -t test_labels_varnish | tee varnish-tests.log
         grep -Eq '^Total: [1-9][0-9]* tests, .* 0 skipped' varnish-tests.log
       env:
-        PLONE_VARNISH_IMAGE: plone-varnish:test
         TOX_ENV: ${{ matrix.config[2] }}
