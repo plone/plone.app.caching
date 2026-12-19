@@ -2,8 +2,8 @@
 <registry>
 
   <!-- Expire only the pages that show what changed.  So the proxy can also
-       keep pages: ten minutes, and one minute for the REST API
-       (plone.content.dynamic).  That is how old something without a label
+       store pages.  They expire after ten minutes, REST API responses
+       (plone.content.dynamic) after one minute.  That is how old something without a label
        can get, such as a portlet with news from another site. -->
   <record field="cacheLabels"
           interface="plone.app.caching.interfaces.IPloneCacheSettings"
