@@ -594,6 +594,7 @@ class TestLabels(LabelsTestCase):
         # No proxy may keep this page, also one that does not look at cookies.
         self.assertIn("private", browser.headers["Cache-Control"])
         self.assertNotIn("s-maxage", browser.headers["Cache-Control"])
+        self.assertNotIn("stale-if-error", browser.headers["Cache-Control"])
 
     def test_comment(self):
         """Comments are below the page, in the catalog."""
@@ -651,6 +652,12 @@ class TestLabels(LabelsTestCase):
         browser.getControl("Save").click()
         header = browser.headers.get("Cache-Group-Invalidation", "")
         self.assertTrue(labels & set(re.findall(r'"([^"]+)"', header)), header)
+
+    def test_stale_if_error(self):
+        """While Plone is down, the proxy may serve the page that it has."""
+        self.assertIn(
+            "stale-if-error=86400", self.get("/news").headers["Cache-Control"]
+        )
 
     def test_publication_date(self):
         """The cached page expires when an item is published by its date."""

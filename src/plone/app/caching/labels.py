@@ -29,6 +29,11 @@ import re
 
 SMAXAGE = re.compile(r"(s-maxage=)(\d+)")
 
+# While Plone is down, the proxy may serve the copy that it has, for a day
+# after it expired (RFC 5861).  A change expires the pages that show it, so
+# this is also the only time that a proxy serves a changed page.
+STALE_IF_ERROR = 86400
+
 
 # Volto and its add-ons call services such as ``@site`` on the home page, for
 # every page.  They show settings, or the results of a search, but not the home
@@ -133,7 +138,14 @@ class Labels:
             return
         response.setHeader(dependencies.HEADER, dependencies.format_groups(labels))
         self.limit_age(response)
-        return bool(SMAXAGE.search(response.getHeader("Cache-Control") or ""))
+        cache_control = response.getHeader("Cache-Control") or ""
+        if not SMAXAGE.search(cache_control):
+            return False
+        if "stale-if-error" not in cache_control:
+            response.setHeader(
+                "Cache-Control", f"{cache_control}, stale-if-error={STALE_IF_ERROR}"
+            )
+        return True
 
     def identify(self, body):
         """Make sure that an expired page is rendered again.
