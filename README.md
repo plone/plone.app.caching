@@ -70,7 +70,7 @@ What each feature needs from it:
 | While Plone is down | Serves the response that it has, also an expired one, for `stale-if-error` seconds after it expired ([RFC 5861](https://www.rfc-editor.org/rfc/rfc5861)): a day for pages with cache labels. To serve it right away instead of after a timeout, it checks whether Plone is up (a health check). |
 
 With Volto, the pages that Volto renders get the `Cache-Groups` of the REST API responses that they are made of, and the shortest `s-maxage` and `stale-if-error` of those.
-One response without labels or `s-maxage` leaves the whole page without `Cache-Control`, so:
+One response without labels or `s-maxage` leaves the whole page without `Cache-Control`: the proxy then decides how long it keeps it (plone-varnish: 30 seconds). So:
 
 - Set `querystringSearchGet` to `true` in the Volto settings. Otherwise Volto asks for the items of a listing block with a POST, which gets no labels.
 - Volto needs the labels of the REST API responses. If the proxy between Volto and Plone removes them, let Volto call Plone directly (`RAZZLE_INTERNAL_API_PATH`).

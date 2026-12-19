@@ -1,1 +1,1 @@
-New caching profile "With caching proxy and cache labels (experimental)": the proxy also keeps pages, for ten minutes, and expires only the pages that show what changed.
+New caching profile "With caching proxy and cache labels (experimental)": the proxy also keeps pages, for ten minutes, and REST API responses for one minute, and expires only the pages that show what changed.
