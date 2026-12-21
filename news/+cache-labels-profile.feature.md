@@ -1,0 +1,1 @@
+New caching profile "With caching proxy and cache labels (experimental)": the proxy also stores pages, until they expire after ten minutes (REST API responses after one minute) or a change expires the pages that show it.

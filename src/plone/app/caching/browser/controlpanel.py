@@ -56,7 +56,9 @@ class BaseView:
 
         self.registry = getUtility(IRegistry)
         self.settings = self.registry.forInterface(ICacheSettings)
-        self.ploneSettings = self.registry.forInterface(IPloneCacheSettings)
+        self.ploneSettings = self.registry.forInterface(
+            IPloneCacheSettings, check=False
+        )
         self.purgingSettings = self.registry.forInterface(ICachePurgingSettings)
         self.ramCache = queryUtility(IRAMCache)
 

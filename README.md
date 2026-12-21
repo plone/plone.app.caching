@@ -57,6 +57,26 @@ If you want to install it in an existing Plone Site:
 5. Click 'Import all steps'.
 
 
+## What the caching proxy needs
+
+Plone only sends headers; the caching proxy (Varnish, a CDN) does the caching.
+What each feature needs from it:
+
+| Feature | The proxy |
+|---|---|
+| Profiles "With caching proxy" | Stores responses; they expire after `s-maxage` seconds. Keeps nothing for a request with a login: an `Authorization` header, or an `__ac` or `auth_token` cookie. Keeps nothing with `Set-Cookie`, and follows `Vary`. |
+| Purging | Accepts `PURGE` requests for the URLs of a changed item, from the addresses of the Plone servers only, and removes the responses for those URLs. With a virtual host, Plone purges the URLs that the visitors use. |
+| Cache labels | Supports HTTP Cache Groups ([RFC 9875](https://www.rfc-editor.org/rfc/rfc9875)). It keeps the labels in `Cache-Groups` with each response, and expires all responses with a label that is named in `Cache-Group-Invalidation` (on the response to a change) or in a `PURGE` of `/@@purge-labels/<label>,<label>`. An expired response is not served while Plone answers. Plone gives these pages an `ETag` of their content, and files one of their date and size; the proxy may answer `If-None-Match` of browsers with a 304. |
+| While Plone is down | Serves the response that it has, also an expired one, for `stale-if-error` seconds after it expired ([RFC 5861](https://www.rfc-editor.org/rfc/rfc5861)): a day for pages with cache labels. To serve it right away instead of after a timeout, it checks whether Plone is up (a health check). |
+
+With Volto, the pages that Volto renders get the `Cache-Groups` of the REST API responses that they are made of, and the shortest `s-maxage` and `stale-if-error` of those.
+One response without labels or `s-maxage` leaves the whole page without `Cache-Control`: the proxy then decides when it expires (plone-varnish: after 30 seconds). So:
+
+- Set `querystringSearchGet` to `true` in the Volto settings. Otherwise Volto asks for the items of a listing block with a POST, which gets no labels.
+- Volto needs the labels of the REST API responses. If the proxy between Volto and Plone removes them, let Volto call Plone directly (`RAZZLE_INTERNAL_API_PATH`).
+
+[plone-varnish](https://github.com/zestsoftware/plone-varnish) is a Varnish configuration that does all of this.
+
 ## Source Code
 
 Contributors, please read the document [Process for Plone core's development](https://5.docs.plone.org/develop/coredev/docs/index.html)
