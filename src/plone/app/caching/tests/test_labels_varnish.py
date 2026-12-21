@@ -184,6 +184,7 @@ class TestLabelsVarnish(ThroughVarnish, test_labels.TestLabels):
     # About the headers of Plone: nothing to see behind Varnish.
     test_abort = None
     test_disabled = None
+    test_file_is_a_stream = None
     test_logged_in = None
     test_publication_date = None
 

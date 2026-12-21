@@ -24,6 +24,7 @@ from zope.interface import Interface
 from zope.interface import noLongerProvides
 from zope.lifecycleevent.interfaces import IObjectMovedEvent
 from ZPublisher.interfaces import IPubBeforeCommit
+from ZPublisher.Iterators import IUnboundStreamIterator
 
 import re
 
@@ -98,6 +99,10 @@ class Labels:
 
     def transformIterable(self, result, encoding):
         if self.set_headers():
+            if IUnboundStreamIterator.providedBy(result):
+                # A file can be too large to read into memory.
+                self.identify(self.date_and_size())
+                return
             result = b"".join(result)
             self.identify(result)
             return result
@@ -147,7 +152,19 @@ class Labels:
             )
         return True
 
-    def identify(self, body):
+    def date_and_size(self):
+        """What nginx makes the ETag of a file from.
+
+        The date alone is not enough: with another size in the settings, a
+        scale is another image with the same date.
+        """
+        response = self.request.response
+        date = response.getHeader("Last-Modified")
+        size = response.getHeader("Content-Length")
+        if date and size:
+            return f"{date} {size}".encode()
+
+    def identify(self, content):
         """Make sure that an expired page is rendered again.
 
         The ETag of the caching operation only knows about some changes, such as
@@ -155,13 +172,15 @@ class Labels:
         and the browser would get a 304 for the old page, and the RAM cache
         would return it.  So the ETag says what is in the page.  Plone never
         answers it with a 304, but the proxy does.
+
+        ``content`` is None when nothing identifies it: then without an ETag.
         """
         response = self.request.response
-        if self.request.get("REQUEST_METHOD") == "GET":
-            digest = blake2b(body, digest_size=16).hexdigest()
+        if self.request.get("REQUEST_METHOD") == "GET" and content is not None:
+            digest = blake2b(content, digest_size=16).hexdigest()
             response.setHeader("ETag", f'"{digest}"', literal=1)
         elif response.getHeader("ETag"):
-            # HEAD: there is no body.
+            # Also for HEAD: there is no body.
             del response.headers["etag"]
         if IRAMCached.providedBy(self.request):
             noLongerProvides(self.request, IRAMCached)

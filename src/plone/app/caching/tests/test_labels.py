@@ -1,6 +1,7 @@
 from DateTime import DateTime
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
+from importlib.resources import files
 from plone.app.caching import dependencies
 from plone.app.caching.interfaces import IPloneCacheSettings
 from plone.app.caching.testing import PLONE_APP_CACHING_FIXTURE
@@ -24,6 +25,8 @@ from plone.app.textfield.value import RichTextValue
 from plone.cachepurging.interfaces import ICachePurgingSettings
 from plone.cachepurging.interfaces import IPurger
 from plone.caching.interfaces import ICacheSettings
+from plone.namedfile.file import NamedBlobFile
+from plone.namedfile.file import NamedBlobImage
 from plone.portlet.collection import collection
 from plone.portlet.static import static
 from plone.portlets.constants import CONTENT_TYPE_CATEGORY
@@ -38,14 +41,18 @@ from unittest import mock
 from urllib.error import HTTPError
 from z3c.caching.registry import register as register_ruleset
 from z3c.caching.registry import unregister as unregister_ruleset
+from zope.component import adapter
 from zope.component import createObject
 from zope.component import getGlobalSiteManager
 from zope.component import getMultiAdapter
 from zope.component import getUtility
+from zope.component import provideHandler
 from zope.component.hooks import setSite
 from zope.event import notify
 from zope.interface import Interface
 from zope.lifecycleevent import ObjectModifiedEvent
+from ZPublisher.interfaces import IPubSuccess
+from ZPublisher.Iterators import IStreamIterator
 
 import plone.app.multilingual
 import re
@@ -525,6 +532,51 @@ class TestLabels(LabelsTestCase):
         )
         self.assertExpires(lambda: self.edit(self.page, title="Other"), kept=self.pages)
         self.assertExpires(lambda: self.edit(image, title="Other"), expired=self.pages)
+
+    def test_image_size(self):
+        """Another size of a scale: the image itself did not change."""
+        data = (files("plone.namedfile") / "tests" / "image.jpg").read_bytes()
+        self.portal.invokeFactory("Image", "photo", title="Photo")
+        self.portal["photo"].image = NamedBlobImage(data, filename="photo.jpg")
+        self.registry["plone.allowed_sizes"] = ["mini 200:200"]
+        transaction.commit()
+        path = "/photo/@@images/image/mini"
+        self.pages = (path,)
+        # A new scale is not a stream yet.
+        self.get(path)
+        old = self.get(path)
+
+        def change():
+            self.registry["plone.allowed_sizes"] = ["mini 100:100"]
+
+        self.assertExpires(change, expired=self.pages)
+        # A proxy or browser that has the old one asks if it changed: no 304.
+        browser = Browser(self.app)
+        browser.addHeader("If-Modified-Since", old.headers["Last-Modified"])
+        browser.addHeader("If-None-Match", old.headers["ETag"])
+        browser.open(self.portal.absolute_url() + path)
+        self.assertLess(len(browser.contents), len(old.contents))
+        self.assertNotEqual(browser.headers["ETag"], old.headers["ETag"])
+
+    def test_file_is_a_stream(self):
+        """A large file is never in memory completely."""
+        self.portal.invokeFactory("File", "report", title="Report")
+        data = b"text" * 100_000
+        self.portal["report"].file = NamedBlobFile(data, filename="report.txt")
+        transaction.commit()
+        bodies = []
+
+        @adapter(IPubSuccess)
+        def remember_body(event):
+            bodies.append(event.request.response.body)
+
+        provideHandler(remember_body)
+        self.addCleanup(getGlobalSiteManager().unregisterHandler, remember_body)
+        browser = self.get("/report/@@download/file")
+        self.assertEqual(len(browser.contents), len(data))
+        self.assertTrue(IStreamIterator.providedBy(bodies[-1]), type(bodies[-1]))
+        self.assertIn("Cache-Groups", browser.headers)
+        self.assertIn("stale-if-error=86400", browser.headers["Cache-Control"])
 
     def test_missing_page(self):
         """Somebody tries an address before there is a page."""
