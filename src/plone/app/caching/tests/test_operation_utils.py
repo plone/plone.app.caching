@@ -880,6 +880,28 @@ class MiscHelpersTest(unittest.TestCase):
         self.assertTrue(getContext(parent, marker=IDummy) is grandparent)
         self.assertTrue(getContext(published, marker=(IDummy,)) is grandparent)
 
+    def test_getContext_method(self):
+        """An image scale is published as the method index_html of a view."""
+        from plone.app.caching.operations.utils import getContext
+
+        @implementer(IContentish)
+        class Parent:
+            pass
+
+        class View(DummyPublished):
+            def index_html(self):
+                pass
+
+        parent = Parent()
+
+        self.assertTrue(getContext(View(parent).index_html) is parent)
+        self.assertTrue(getContext(View(None).index_html) is None)
+
+    def test_getContext_no_parent(self):
+        from plone.app.caching.operations.utils import getContext
+
+        self.assertTrue(getContext(object()) is None)
+
     # formatDateTime()
 
     def test_formatDateTime_utc(self):

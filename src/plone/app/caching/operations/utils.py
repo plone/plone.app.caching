@@ -464,15 +464,12 @@ def getContext(
                 return True
         return False
 
-    while (
-        published is not None
-        and not checkType(published)
-        and getattr(published, "__parent__")
-    ):
-        published = published.__parent__
-
-    if not checkType(published):
-        return
+    while published is not None and not checkType(published):
+        parent = getattr(published, "__parent__", None)
+        if parent is None:
+            # A method of a view, such as ``index_html`` of an image scale.
+            parent = getattr(published, "__self__", None)
+        published = parent
 
     return published
 

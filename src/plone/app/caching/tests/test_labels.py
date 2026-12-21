@@ -511,6 +511,21 @@ class TestLabels(LabelsTestCase):
         )
         self.assertIn("Text one", self.html("/news/item"))
 
+    def test_image(self):
+        self.portal.invokeFactory("Image", "image", title="Image", image=test_image())
+        image = self.portal["image"]
+        transaction.commit()
+        scale = image.restrictedTraverse("@@images").scale("image", scale="mini")
+        transaction.commit()
+        self.pages = (
+            scale.url.replace(self.portal.absolute_url(), ""),
+            "/image/@@images/image/mini",
+            "/image/@@images/image",
+            "/image/@@download/image",
+        )
+        self.assertExpires(lambda: self.edit(self.page, title="Other"), kept=self.pages)
+        self.assertExpires(lambda: self.edit(image, title="Other"), expired=self.pages)
+
     def test_missing_page(self):
         """Somebody tries an address before there is a page."""
         self.missing = ("/about/new", "/about/new/below", "/about/other")
